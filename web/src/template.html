@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; font-src 'none';" />
+  <title>NSH Replay · 离线结构化会话回放器</title>
+  <style>/*__INLINE_CSS__*/</style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span>NSH Replay</span>
+        </div>
+        <select id="session-select" class="session-select" aria-label="选择会话"></select>
+        <input id="file-input" type="file" accept=".json,.nshrec.json" hidden />
+        <button id="btn-import" class="btn" type="button">导入文件</button>
+        <button id="btn-clear" class="btn btn-ghost" type="button">清空</button>
+      </div>
+      <div class="topbar-center">
+        <div id="meta-strip" class="meta-strip"></div>
+      </div>
+      <div class="topbar-right">
+        <button id="btn-copy-summary" class="btn" type="button">复制排查摘要</button>
+        <button id="btn-theme" class="btn" type="button">深色模式</button>
+      </div>
+    </header>
+
+    <div id="error-banner" class="error-banner" role="alert"></div>
+
+    <main class="workspace">
+      <section class="stage-pane">
+        <div class="stage-toolbar">
+          <div class="stage-toolbar-group">
+            <button id="btn-zoom-out" class="btn btn-ghost" type="button">-</button>
+            <button id="btn-zoom-reset" class="btn btn-ghost" type="button">72%</button>
+            <button id="btn-zoom-in" class="btn btn-ghost" type="button">+</button>
+            <button id="btn-wireframe" class="btn btn-ghost" type="button">节点边界</button>
+            <button id="btn-clip-boxes" class="btn btn-ghost" type="button">裁剪区域</button>
+            <button id="btn-offscreen-ghosts" class="btn btn-ghost" type="button">视口外轮廓</button>
+          </div>
+          <div class="stage-toolbar-group">
+            <span id="stage-evidence-pill" class="pill pill-unknown">就绪</span>
+          </div>
+        </div>
+        <div id="stage-viewport" class="stage-viewport">
+          <div id="device-wrap" class="device-frame-wrap"></div>
+          <div id="offscreen-callout" class="offscreen-callout" style="display: none;"></div>
+        </div>
+      </section>
+
+      <aside class="inspector-pane">
+        <div id="inspector-scroll" class="inspector-scroll"></div>
+      </aside>
+    </main>
+
+    <footer class="timeline-pane">
+      <div class="timeline-controls">
+        <div class="ctrl-group">
+          <button id="btn-play" class="btn btn-primary" type="button">播放</button>
+          <button id="btn-speed-05" class="btn btn-ghost" type="button">0.5×</button>
+          <button id="btn-speed-1" class="btn btn-active" type="button">1×</button>
+          <button id="btn-speed-2" class="btn btn-ghost" type="button">2×</button>
+          <button id="btn-skip-inactive" class="btn btn-active" type="button">Skip Inactive</button>
+        </div>
+        <div class="ctrl-group">
+          <button id="btn-prev-batch" class="btn" type="button">上一批</button>
+          <button id="btn-next-batch" class="btn" type="button">下一批</button>
+          <button id="btn-bookmark-jump" class="btn" type="button">跳转问题标记</button>
+        </div>
+        <div class="ctrl-group">
+          <span id="time-readout" class="time-readout">0.00 s / 0.00 s</span>
+          <span id="time-sub" class="time-sub">seq #0</span>
+        </div>
+      </div>
+
+      <div id="tracks-wrap" class="tracks-wrap">
+        <div id="playhead-line" class="playhead-line"></div>
+        <div class="track-row">
+          <span class="track-label">交互轨</span>
+          <div id="track-interaction" class="track-lane"></div>
+        </div>
+        <div class="track-row">
+          <span class="track-label">UI 提交轨</span>
+          <div id="track-commit" class="track-lane"></div>
+        </div>
+        <div class="track-row">
+          <span class="track-label">业务标记轨</span>
+          <div id="track-mark" class="track-lane"></div>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <div id="toast-msg" class="toast-msg" role="status"></div>
+
+  <script>/*__INLINE_DEMOS__*/</script>
+  <script type="module">/*__INLINE_JS__*/</script>
+</body>
+</html>

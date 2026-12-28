@@ -1,0 +1,3107 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; font-src 'none';" />
+  <title>NSH Replay · 离线结构化会话回放器</title>
+  <style>:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-subtle: #f1f3f6;
+  --surface-hover: #eaeef4;
+  --border: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --text: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent: #2563eb;
+  --accent-soft: rgba(37, 99, 235, 0.1);
+  --green: #059669;
+  --green-soft: rgba(5, 150, 105, 0.12);
+  --amber: #d97706;
+  --amber-soft: rgba(217, 119, 6, 0.14);
+  --red: #e11d48;
+  --red-soft: rgba(225, 29, 72, 0.12);
+  --purple: #7c3aed;
+  --purple-soft: rgba(124, 58, 237, 0.12);
+  --unknown-soft: rgba(100, 116, 139, 0.12);
+  --stage-bg: #ebeff5;
+  --device-shadow: 0 20px 50px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.06);
+  --gap-stripe: repeating-linear-gradient(
+    -45deg,
+    rgba(100, 116, 139, 0.12),
+    rgba(100, 116, 139, 0.12) 8px,
+    rgba(100, 116, 139, 0.22) 8px,
+    rgba(100, 116, 139, 0.22) 16px
+  );
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Helvetica Neue", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+:root[data-theme="dark"] {
+  --bg: #0b0e14;
+  --surface: #121722;
+  --surface-subtle: #171d2b;
+  --surface-hover: #1e2638;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #8b9bb4;
+  --accent: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+  --green: #10b981;
+  --green-soft: rgba(16, 185, 129, 0.15);
+  --amber: #f59e0b;
+  --amber-soft: rgba(245, 158, 11, 0.16);
+  --red: #f43f5e;
+  --red-soft: rgba(244, 63, 94, 0.16);
+  --purple: #a78bfa;
+  --purple-soft: rgba(167, 139, 250, 0.16);
+  --unknown-soft: rgba(148, 163, 184, 0.14);
+  --stage-bg: #080b10;
+  --device-shadow: 0 24px 64px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --gap-stripe: repeating-linear-gradient(
+    -45deg,
+    rgba(148, 163, 184, 0.11),
+    rgba(148, 163, 184, 0.11) 8px,
+    rgba(148, 163, 184, 0.22) 8px,
+    rgba(148, 163, 184, 0.22) 16px
+  );
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+}
+
+/* Topbar */
+.topbar {
+  height: 52px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.topbar-left,
+.topbar-center,
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 14px;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.brand-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 99px;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.session-select {
+  max-width: 240px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 12px;
+  font-family: inherit;
+  outline: none;
+  cursor: pointer;
+}
+
+.btn {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.btn-primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+.btn-primary:hover {
+  background: #1d4ed8;
+}
+
+.btn-active {
+  background: var(--accent-soft);
+  border-color: rgba(37, 99, 235, 0.35);
+  color: var(--accent);
+}
+
+.btn-ghost {
+  border-color: transparent;
+  background: transparent;
+}
+
+.btn-ghost:hover {
+  background: var(--surface-subtle);
+}
+
+.meta-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 99px;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.pill-mono {
+  font-family: var(--font-mono);
+}
+
+.pill-green {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.pill-amber {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.pill-red {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.pill-purple {
+  background: var(--purple-soft);
+  color: var(--purple);
+}
+
+.pill-unknown {
+  background: var(--unknown-soft);
+  color: var(--text-muted);
+}
+
+/* Main Workspace */
+.workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+/* Left Canvas Stage */
+.stage-pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--stage-bg);
+  position: relative;
+}
+
+.stage-toolbar {
+  height: 40px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.stage-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stage-viewport {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  position: relative;
+}
+
+.device-frame-wrap {
+  position: relative;
+  transform-origin: center center;
+}
+
+.device-screen {
+  position: relative;
+  border-radius: 28px;
+  background: #0b0e14;
+  box-shadow: var(--device-shadow);
+  overflow: hidden;
+  user-select: none;
+}
+
+.device-clip-mask {
+  position: absolute;
+  inset: 0;
+  border-radius: 28px;
+  overflow: hidden;
+  pointer-events: none;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.node-box {
+  position: absolute;
+  cursor: pointer;
+  transition: box-shadow 90ms ease;
+}
+
+.node-box:hover {
+  outline: 1px solid rgba(59, 130, 246, 0.65);
+}
+
+.node-box.is-selected {
+  /* Highlight rendered on dedicated overlay layer so parent selection never covers children */
+}
+
+.selection-overlay-box {
+  position: absolute;
+  pointer-events: none;
+  border: 2px solid var(--accent);
+  border-radius: 6px;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  z-index: 680;
+}
+
+.ghost-offscreen-box {
+  position: absolute;
+  border: 1.5px dashed var(--amber);
+  background: rgba(245, 158, 11, 0.14);
+  border-radius: 12px;
+  cursor: pointer;
+  z-index: 650;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 6px 10px;
+  color: #fef3c7;
+  font-size: 11px;
+  font-weight: 600;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+}
+
+.ghost-offscreen-box:hover {
+  background: rgba(245, 158, 11, 0.24);
+}
+
+.node-box.show-wireframe {
+  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.25);
+}
+
+.node-box.is-clipped-ghost {
+  opacity: 0.42 !important;
+  outline: 1.5px dashed var(--amber);
+  pointer-events: auto;
+}
+
+.node-text-inner {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #e2e8f0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.node-text-inner.is-masked {
+  color: #94a3b8;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(148, 163, 184, 0.08),
+    rgba(148, 163, 184, 0.08) 6px,
+    rgba(148, 163, 184, 0.16) 6px,
+    rgba(148, 163, 184, 0.16) 12px
+  );
+  border-radius: 6px;
+}
+
+.node-placeholder-badge {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px;
+  text-align: center;
+  font-size: 10.5px;
+  color: #cbd5e1;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(124, 58, 237, 0.12),
+    rgba(124, 58, 237, 0.12) 7px,
+    rgba(15, 23, 42, 0.28) 7px,
+    rgba(15, 23, 42, 0.28) 14px
+  );
+  border-radius: inherit;
+}
+
+.node-input-pill {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.clip-overlay-box {
+  position: absolute;
+  pointer-events: none;
+  border: 1px dashed rgba(16, 185, 129, 0.6);
+  background: rgba(16, 185, 129, 0.04);
+  z-index: 480;
+}
+
+.keyboard-inset-band {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(100, 116, 139, 0.62);
+  backdrop-filter: blur(6px);
+  border-top: 1.5px solid rgba(255, 255, 255, 0.22);
+  border-bottom-left-radius: 28px;
+  border-bottom-right-radius: 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: #f8fafc;
+  pointer-events: none;
+  z-index: 600;
+}
+
+.keyboard-inset-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.keyboard-inset-sub {
+  font-size: 11px;
+  opacity: 0.85;
+  font-family: var(--font-mono);
+}
+
+.tap-ripple {
+  position: absolute;
+  width: 30px;
+  height: 30px;
+  margin-left: -15px;
+  margin-top: -15px;
+  border-radius: 99px;
+  border: 2.5px solid #38bdf8;
+  background: rgba(56, 189, 248, 0.25);
+  pointer-events: none;
+  z-index: 700;
+}
+
+.tap-ripple.is-masked {
+  width: 44px;
+  height: 44px;
+  margin-left: -22px;
+  margin-top: -22px;
+  border-style: dashed;
+  border-color: #a78bfa;
+  background: rgba(167, 139, 250, 0.2);
+}
+
+.gap-canvas-overlay {
+  position: absolute;
+  inset: 0;
+  border-radius: 28px;
+  background-color: rgba(15, 23, 42, 0.84);
+  background-image: var(--gap-stripe);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px;
+  text-align: center;
+  color: #f8fafc;
+  z-index: 900;
+}
+
+.gap-canvas-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.gap-canvas-desc {
+  font-size: 12px;
+  color: #cbd5e1;
+  max-width: 280px;
+}
+
+.offscreen-callout {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  color: var(--text);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
+  z-index: 50;
+}
+
+/* Right Inspector */
+.inspector-pane {
+  width: 356px;
+  flex-shrink: 0;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.inspector-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.section-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  margin: 0 0 8px 0;
+}
+
+.evidence-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.evidence-badge {
+  padding: 8px 8px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.evidence-badge-label {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.evidence-badge-sub {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.evidence-badge.is-ok {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.evidence-badge.is-warn {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.evidence-badge.is-unknown {
+  background: var(--unknown-soft);
+  color: var(--text-muted);
+}
+
+.kv-list {
+  display: grid;
+  grid-template-columns: 88px 1fr;
+  gap: 6px 10px;
+  font-size: 12px;
+}
+
+.kv-k {
+  color: var(--text-muted);
+}
+
+.kv-v {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  word-break: break-word;
+}
+
+.breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.crumb-btn {
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-family: var(--font-mono);
+  cursor: pointer;
+}
+
+.crumb-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.history-list,
+.mark-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.history-item,
+.mark-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--surface-subtle);
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--text);
+  text-align: left;
+}
+
+.history-item:hover,
+.mark-item:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.history-item.is-current,
+.mark-item.is-current {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.req-chip {
+  padding: 1px 6px;
+  border-radius: 99px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.req-1 {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.req-2 {
+  background: var(--purple-soft);
+  color: var(--purple);
+}
+
+/* Bottom Timeline */
+.timeline-pane {
+  height: 172px;
+  flex-shrink: 0;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+}
+
+.timeline-controls {
+  height: 44px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ctrl-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.time-readout {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.time-sub {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.tracks-wrap {
+  flex: 1;
+  position: relative;
+  padding: 8px 16px 10px 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  user-select: none;
+}
+
+.track-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 30px;
+}
+
+.track-label {
+  width: 72px;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.track-lane {
+  flex: 1;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  position: relative;
+  cursor: pointer;
+  overflow: visible;
+}
+
+.track-gap-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background-image: var(--gap-stripe);
+  background-color: rgba(100, 116, 139, 0.18);
+  border-left: 1.5px solid var(--text-muted);
+  pointer-events: none;
+}
+
+.track-dot {
+  position: absolute;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  margin-top: -4px;
+  border-radius: 99px;
+  cursor: pointer;
+}
+
+.track-dot.is-tap {
+  background: #0ea5e9;
+}
+
+.track-dot.is-scroll {
+  width: 6px;
+  height: 6px;
+  margin-left: -3px;
+  margin-top: -3px;
+  background: #6366f1;
+}
+
+.track-dot.is-viewport {
+  border-radius: 2px;
+  transform: rotate(45deg);
+  background: var(--amber);
+}
+
+.track-dot.is-commit-applied {
+  width: 7px;
+  height: 14px;
+  margin-top: -7px;
+  border-radius: 3px;
+  background: var(--green);
+}
+
+.track-dot.is-commit-unapplied {
+  width: 7px;
+  height: 14px;
+  margin-top: -7px;
+  border-radius: 3px;
+  background: var(--amber);
+}
+
+.track-dot.is-checkpoint {
+  width: 7px;
+  height: 7px;
+  border-radius: 1px;
+  transform: rotate(45deg);
+  background: var(--accent);
+}
+
+.track-dot.is-mark-r1 {
+  background: var(--accent);
+}
+
+.track-dot.is-mark-r2 {
+  background: var(--purple);
+}
+
+.track-dot.is-bookmark {
+  width: 11px;
+  height: 11px;
+  margin-left: -5.5px;
+  margin-top: -5.5px;
+  background: var(--red);
+  box-shadow: 0 0 0 3px var(--red-soft);
+}
+
+.playhead-line {
+  position: absolute;
+  top: 4px;
+  bottom: 6px;
+  width: 2px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 20;
+}
+
+.toast-msg {
+  position: fixed;
+  top: 62px;
+  right: 18px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--text);
+  color: var(--surface);
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0;
+  transform: translateY(-6px);
+  pointer-events: none;
+  transition: opacity 150ms ease, transform 150ms ease;
+  z-index: 1200;
+}
+
+.toast-msg.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.empty-state {
+  text-align: center;
+  color: var(--text-muted);
+  padding: 40px 24px;
+}
+
+.error-banner {
+  margin: 12px 16px 0 16px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--red-soft);
+  color: var(--red);
+  font-size: 12px;
+  display: none;
+}
+
+.error-banner.is-visible {
+  display: block;
+}
+</style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span>NSH Replay</span>
+        </div>
+        <select id="session-select" class="session-select" aria-label="选择会话"></select>
+        <input id="file-input" type="file" accept=".json,.nshrec.json" hidden />
+        <button id="btn-import" class="btn" type="button">导入文件</button>
+        <button id="btn-clear" class="btn btn-ghost" type="button">清空</button>
+      </div>
+      <div class="topbar-center">
+        <div id="meta-strip" class="meta-strip"></div>
+      </div>
+      <div class="topbar-right">
+        <button id="btn-copy-summary" class="btn" type="button">复制排查摘要</button>
+        <button id="btn-theme" class="btn" type="button">深色模式</button>
+      </div>
+    </header>
+
+    <div id="error-banner" class="error-banner" role="alert"></div>
+
+    <main class="workspace">
+      <section class="stage-pane">
+        <div class="stage-toolbar">
+          <div class="stage-toolbar-group">
+            <button id="btn-zoom-out" class="btn btn-ghost" type="button">-</button>
+            <button id="btn-zoom-reset" class="btn btn-ghost" type="button">72%</button>
+            <button id="btn-zoom-in" class="btn btn-ghost" type="button">+</button>
+            <button id="btn-wireframe" class="btn btn-ghost" type="button">节点边界</button>
+            <button id="btn-clip-boxes" class="btn btn-ghost" type="button">裁剪区域</button>
+            <button id="btn-offscreen-ghosts" class="btn btn-ghost" type="button">视口外轮廓</button>
+          </div>
+          <div class="stage-toolbar-group">
+            <span id="stage-evidence-pill" class="pill pill-unknown">就绪</span>
+          </div>
+        </div>
+        <div id="stage-viewport" class="stage-viewport">
+          <div id="device-wrap" class="device-frame-wrap"></div>
+          <div id="offscreen-callout" class="offscreen-callout" style="display: none;"></div>
+        </div>
+      </section>
+
+      <aside class="inspector-pane">
+        <div id="inspector-scroll" class="inspector-scroll"></div>
+      </aside>
+    </main>
+
+    <footer class="timeline-pane">
+      <div class="timeline-controls">
+        <div class="ctrl-group">
+          <button id="btn-play" class="btn btn-primary" type="button">播放</button>
+          <button id="btn-speed-05" class="btn btn-ghost" type="button">0.5×</button>
+          <button id="btn-speed-1" class="btn btn-active" type="button">1×</button>
+          <button id="btn-speed-2" class="btn btn-ghost" type="button">2×</button>
+          <button id="btn-skip-inactive" class="btn btn-active" type="button">Skip Inactive</button>
+        </div>
+        <div class="ctrl-group">
+          <button id="btn-prev-batch" class="btn" type="button">上一批</button>
+          <button id="btn-next-batch" class="btn" type="button">下一批</button>
+          <button id="btn-bookmark-jump" class="btn" type="button">跳转问题标记</button>
+        </div>
+        <div class="ctrl-group">
+          <span id="time-readout" class="time-readout">0.00 s / 0.00 s</span>
+          <span id="time-sub" class="time-sub">seq #0</span>
+        </div>
+      </div>
+
+      <div id="tracks-wrap" class="tracks-wrap">
+        <div id="playhead-line" class="playhead-line"></div>
+        <div class="track-row">
+          <span class="track-label">交互轨</span>
+          <div id="track-interaction" class="track-lane"></div>
+        </div>
+        <div class="track-row">
+          <span class="track-label">UI 提交轨</span>
+          <div id="track-commit" class="track-lane"></div>
+        </div>
+        <div class="track-row">
+          <span class="track-label">业务标记轨</span>
+          <div id="track-mark" class="track-lane"></div>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <div id="toast-msg" class="toast-msg" role="status"></div>
+
+  <script>window.__NSH_REPLAY_DEMOS__ = [{"key":"demo-main","label":"Demo 1 · Super-LOOI 诊断会话（并发 / 键盘遮挡 / 缺口）","trace":{"version":"2.0","major":2,"minor":0,"sessionId":"sess_super_looi_chat_diag_v2","surfaceId":1,"root":1,"appVersion":"super-looi 0.9.4-beta (412)","platform":"iOS 18.2 (iPhone 16 Pro · 390×844 pt)","title":"Super-LOOI Chat · 并发响应 / 键盘遮挡 / 问题标记 / 证据缺失","viewport":{"w":390,"h":844,"inset":[47,0,34,0]},"timeRange":{"startUs":0,"endUs":10600000,"durationUs":10600000},"privacyPolicy":{"defaultLevel":"mask_text","precedence":"MaskSubtree > MaskText > SafeStatic","inputRedaction":"len+composing+secure only (zero plaintext)","sensitiveTapRedaction":"strip inner target & fine coords inside MaskSubtree","safeStaticLabelCount":25},"markDictionary":[{"namespace":"chat","code":"send","label":"User Send","category":"interaction"},{"namespace":"agent","code":"request_start","label":"Agent Request Start","category":"agent"},{"namespace":"agent","code":"first_output","label":"Agent First Output","category":"agent"},{"namespace":"agent","code":"finish","label":"Agent Finish","category":"agent"},{"namespace":"agent","code":"error","label":"Agent Error","category":"error"},{"namespace":"qa","code":"bookmark","label":"Issue Bookmark","category":"bookmark"},{"namespace":"system","code":"error","label":"System Warning","category":"system"}],"coverage":{"supportedOps":["create","insert","remove","delete","frame","frame_from","frame_content","overflow","tree_order","style","text","input","scroll_content","modal","placeholder"],"placeholderKinds":{"image":1,"mask_subtree":1},"skippedItems":18,"notes":["ScrollBy items are not accumulated; absolute platform scroll offsets are authoritative.","GPU shaders, images, WebViews, and MaskSubtree interiors are redacted to placeholders.","Screen compositing completion is unknown; only engine commit and platform applied are attested."]},"integrity":{"status":"partial_gap","gapCount":1,"lostOps":18,"committedBatches":11,"appliedBatches":10,"evictedCheckpoints":0,"eventCount":45,"eventsChecksum":"6b24e741cef83508","segmentChecksums":[{"startSeq":1,"endSeq":45,"eventCount":45,"byteLen":21615,"fnv1a64":"6b24e741cef83508"}],"stopReason":null},"events":[{"seq":1,"tUs":0,"surface":1,"epoch":1,"kind":"commit","batch":1,"ops":[{"op":"create","id":10,"kind":"view","privacy":"mask_text","gen":1},{"op":"insert","parent":1,"child":10},{"op":"create","id":20,"kind":"view","privacy":"mask_text","gen":2},{"op":"insert","parent":10,"child":20},{"op":"create","id":21,"kind":"text","privacy":"safe_static","gen":3},{"op":"insert","parent":20,"child":21},{"op":"create","id":23,"kind":"text","privacy":"safe_static","gen":4},{"op":"insert","parent":20,"child":23},{"op":"create","id":25,"kind":"view","privacy":"mask_text","gen":5},{"op":"insert","parent":20,"child":25},{"op":"create","id":26,"kind":"text","privacy":"safe_static","gen":6},{"op":"insert","parent":25,"child":26},{"op":"create","id":30,"kind":"scroll","privacy":"mask_text","gen":7},{"op":"insert","parent":10,"child":30},{"op":"create","id":90,"kind":"view","privacy":"mask_text","gen":8},{"op":"insert","parent":10,"child":90},{"op":"create","id":91,"kind":"input","privacy":"mask_text","gen":9},{"op":"insert","parent":90,"child":91},{"op":"create","id":92,"kind":"view","privacy":"mask_text","gen":10},{"op":"insert","parent":90,"child":92},{"op":"create","id":93,"kind":"text","privacy":"safe_static","gen":11},{"op":"insert","parent":92,"child":93},{"op":"style","id":10,"bg":"#0B0E14FF","radius":0,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"style","id":20,"bg":"#131823FF","radius":0,"opacity":1,"overflow_hidden":false,"hidden":false,"border_color":"#000000FF","border_width":1},{"op":"style","id":23,"bg":"#133829FF","radius":11,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"style","id":25,"bg":"#3B1F2BFF","radius":15,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"style","id":30,"radius":0,"opacity":1,"overflow_hidden":true,"hidden":false,"border_width":0},{"op":"style","id":90,"bg":"#131823FF","radius":0,"opacity":1,"overflow_hidden":false,"hidden":false,"border_color":"#242C3DFF","border_width":1},{"op":"style","id":91,"bg":"#1B2232FF","radius":20,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"input","id":91,"len":0,"composing":false,"secure":false},{"op":"style","id":92,"bg":"#2563EBFF","radius":20,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"frame","id":10,"x":0,"y":0,"w":390,"h":844},{"op":"frame","id":20,"x":0,"y":47,"w":390,"h":54},{"op":"frame","id":21,"x":16,"y":15,"w":120,"h":24},{"op":"frame","id":23,"x":184,"y":16,"w":58,"h":22},{"op":"frame","id":25,"x":290,"y":12,"w":84,"h":30},{"op":"frame","id":26,"x":8,"y":6,"w":68,"h":18},{"op":"frame","id":30,"x":0,"y":101,"w":390,"h":655},{"op":"scroll_content","id":30,"w":390,"h":168},{"op":"frame","id":90,"x":0,"y":756,"w":390,"h":64},{"op":"frame","id":91,"x":14,"y":13,"w":282,"h":40},{"op":"frame","id":92,"x":306,"y":13,"w":70,"h":40},{"op":"frame","id":93,"x":17,"y":10,"w":36,"h":20},{"op":"create","id":31,"kind":"view","privacy":"mask_text","gen":12},{"op":"frame","id":31,"x":14,"y":14,"w":292,"h":74},{"op":"insert","parent":30,"child":31},{"op":"create","id":40,"kind":"view","privacy":"mask_subtree","gen":13},{"op":"placeholder","id":40,"control":"sensitive_subtree","reason":"MaskSubtree policy stripped inner hierarchy and fine taps"},{"op":"frame","id":40,"x":14,"y":100,"w":362,"h":68},{"op":"insert","parent":30,"child":40},{"op":"create","id":32,"kind":"text","privacy":"safe_static","gen":14},{"op":"frame","id":32,"x":12,"y":10,"w":56,"h":16},{"op":"insert","parent":31,"child":32},{"op":"create","id":34,"kind":"text","privacy":"mask_text","gen":15},{"op":"frame","id":34,"x":12,"y":32,"w":264,"h":34},{"op":"insert","parent":31,"child":34},{"op":"text","id":21,"display":"Super-LOOI","masked":false,"char_len":10},{"op":"text","id":23,"display":"Online","masked":false,"char_len":6},{"op":"text","id":26,"display":"标记问题","masked":false,"char_len":4},{"op":"text","id":93,"display":"发送","masked":false,"char_len":2},{"op":"style","id":31,"bg":"#182030FF","radius":16,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"style","id":40,"bg":"#1E1B2EFF","radius":14,"opacity":1,"overflow_hidden":false,"hidden":false,"border_color":"#4C3F78FF","border_width":1},{"op":"text","id":32,"display":"Agent","masked":false,"char_len":5},{"op":"text","id":34,"display":"[MASKED · 49 chars]","masked":true,"char_len":49},{"op":"tree_order","order":[1,10,20,21,23,25,26,30,31,32,34,40,90,91,92,93]}],"skipped":13},{"seq":2,"tUs":0,"surface":1,"epoch":1,"kind":"checkpoint","state":{"root":1,"epoch":1,"viewport":{"w":390,"h":844,"inset":[47,0,34,0]},"nodes":{"1":{"id":1,"gen":0,"kind":"root","privacy":"mask_text","children":[10],"frame":[0,0,390,844],"style":{"radius":0,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"textMasked":false,"textCharLen":0,"scrollOffset":[0,0],"createdSeq":0,"lastChangeSeq":1,"lastChangeBatch":1},"10":{"id":10,"gen":1,"kind":"view","privacy":"mask_text","parent":1,"children":[20,30,90],"frame":[0,0,390,844],"style":{"bg":"#0B0E14FF","radius":0,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"textMasked":false,"textCharLen":0,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"20":{"id":20,"gen":2,"kind":"view","privacy":"mask_text","parent":10,"children":[21,23,25],"frame":[0,47,390,54],"style":{"bg":"#131823FF","radius":0,"opacity":1,"overflowHidden":false,"hidden":false,"borderColor":"#000000FF","borderWidth":1},"textMasked":false,"textCharLen":0,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"21":{"id":21,"gen":3,"kind":"text","privacy":"safe_static","parent":20,"children":[],"frame":[16,15,120,24],"style":{"radius":0,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"text":"Super-LOOI","textMasked":false,"textCharLen":10,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"23":{"id":23,"gen":4,"kind":"text","privacy":"safe_static","parent":20,"children":[],"frame":[184,16,58,22],"style":{"bg":"#133829FF","radius":11,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"text":"Online","textMasked":false,"textCharLen":6,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"25":{"id":25,"gen":5,"kind":"view","privacy":"mask_text","parent":20,"children":[26],"frame":[290,12,84,30],"style":{"bg":"#3B1F2BFF","radius":15,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"textMasked":false,"textCharLen":0,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"26":{"id":26,"gen":6,"kind":"text","privacy":"safe_static","parent":25,"children":[],"frame":[8,6,68,18],"style":{"radius":0,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"text":"标记问题","textMasked":false,"textCharLen":4,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"30":{"id":30,"gen":7,"kind":"scroll","privacy":"mask_text","parent":10,"children":[31,40],"frame":[0,101,390,655],"style":{"radius":0,"opacity":1,"overflowHidden":true,"hidden":false,"borderWidth":0},"textMasked":false,"textCharLen":0,"scrollContent":[390,168],"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"31":{"id":31,"gen":12,"kind":"view","privacy":"mask_text","parent":30,"children":[32,34],"frame":[14,14,292,74],"style":{"bg":"#182030FF","radius":16,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"textMasked":false,"textCharLen":0,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"32":{"id":32,"gen":14,"kind":"text","privacy":"safe_static","parent":31,"children":[],"frame":[12,10,56,16],"style":{"radius":0,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"text":"Agent","textMasked":false,"textCharLen":5,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"34":{"id":34,"gen":15,"kind":"text","privacy":"mask_text","parent":31,"children":[],"frame":[12,32,264,34],"style":{"radius":0,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"text":"[MASKED · 49 chars]","textMasked":true,"textCharLen":49,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"40":{"id":40,"gen":13,"kind":"view","privacy":"mask_subtree","parent":30,"children":[],"frame":[14,100,362,68],"style":{"bg":"#1E1B2EFF","radius":14,"opacity":1,"overflowHidden":false,"hidden":false,"borderColor":"#4C3F78FF","borderWidth":1},"textMasked":false,"textCharLen":0,"scrollOffset":[0,0],"placeholder":{"control":"sensitive_subtree","reason":"MaskSubtree policy stripped inner hierarchy and fine taps"},"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"90":{"id":90,"gen":8,"kind":"view","privacy":"mask_text","parent":10,"children":[91,92],"frame":[0,756,390,64],"style":{"bg":"#131823FF","radius":0,"opacity":1,"overflowHidden":false,"hidden":false,"borderColor":"#242C3DFF","borderWidth":1},"textMasked":false,"textCharLen":0,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"91":{"id":91,"gen":9,"kind":"input","privacy":"mask_text","parent":90,"children":[],"frame":[14,13,282,40],"style":{"bg":"#1B2232FF","radius":20,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"textMasked":false,"textCharLen":0,"inputState":{"len":0,"composing":false,"secure":false},"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"92":{"id":92,"gen":10,"kind":"view","privacy":"mask_text","parent":90,"children":[93],"frame":[306,13,70,40],"style":{"bg":"#2563EBFF","radius":20,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"textMasked":false,"textCharLen":0,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"93":{"id":93,"gen":11,"kind":"text","privacy":"safe_static","parent":92,"children":[],"frame":[17,10,36,20],"style":{"radius":0,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"text":"发送","textMasked":false,"textCharLen":2,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1}},"treeOrder":[1,10,20,21,23,25,26,30,31,32,34,40,90,91,92,93],"unappliedBatches":[1],"appliedBatches":[],"nextGen":16,"corrupted":false},"throughSeq":1},{"seq":3,"tUs":14000,"surface":1,"epoch":1,"kind":"applied","batches":[1]},{"seq":4,"tUs":700000,"surface":1,"epoch":1,"kind":"tap","x":195,"y":235,"target":40,"masked":true},{"seq":5,"tUs":1000000,"surface":1,"epoch":1,"kind":"tap","x":152,"y":774,"target":91,"masked":false},{"seq":6,"tUs":1120000,"surface":1,"epoch":1,"kind":"viewport","w":390,"h":844,"inset":[47,0,302,0]},{"seq":7,"tUs":1120000,"surface":1,"epoch":1,"kind":"commit","batch":2,"ops":[{"op":"frame","id":30,"x":0,"y":101,"w":390,"h":387},{"op":"frame","id":90,"x":0,"y":488,"w":390,"h":64}],"skipped":0},{"seq":8,"tUs":1131000,"surface":1,"epoch":1,"kind":"applied","batches":[2]},{"seq":9,"tUs":1320000,"surface":1,"epoch":1,"kind":"commit","batch":3,"ops":[{"op":"input","id":91,"len":4,"composing":true,"secure":false}],"skipped":0},{"seq":10,"tUs":1328000,"surface":1,"epoch":1,"kind":"applied","batches":[3]},{"seq":11,"tUs":1520000,"surface":1,"epoch":1,"kind":"commit","batch":4,"ops":[{"op":"input","id":91,"len":42,"composing":false,"secure":false}],"skipped":0},{"seq":12,"tUs":1529000,"surface":1,"epoch":1,"kind":"applied","batches":[4]},{"seq":13,"tUs":1800000,"surface":1,"epoch":1,"kind":"tap","x":341,"y":514,"target":92,"masked":false},{"seq":14,"tUs":1800000,"surface":1,"epoch":1,"kind":"mark","namespace":"chat","code":"send","request":1},{"seq":15,"tUs":1800000,"surface":1,"epoch":1,"kind":"mark","namespace":"agent","code":"request_start","request":1},{"seq":16,"tUs":1800000,"surface":1,"epoch":1,"kind":"commit","batch":5,"ops":[{"op":"create","id":80,"kind":"view","privacy":"mask_text","gen":16},{"op":"insert","parent":10,"child":80},{"op":"create","id":81,"kind":"text","privacy":"safe_static","gen":17},{"op":"insert","parent":80,"child":81},{"op":"input","id":91,"len":0,"composing":false,"secure":false},{"op":"style","id":80,"bg":"#1D4ED8E6","radius":14,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"scroll_content","id":30,"w":390,"h":324},{"op":"frame","id":80,"x":125,"y":112,"w":140,"h":28},{"op":"frame","id":81,"x":30,"y":6,"w":80,"h":16},{"op":"create","id":50,"kind":"view","privacy":"mask_text","gen":18},{"op":"frame","id":50,"x":136,"y":180,"w":240,"h":56},{"op":"insert","parent":30,"child":50},{"op":"create","id":53,"kind":"view","privacy":"mask_text","gen":19},{"op":"frame","id":53,"x":14,"y":248,"w":306,"h":76},{"op":"insert","parent":30,"child":53},{"op":"create","id":54,"kind":"text","privacy":"safe_static","gen":20},{"op":"frame","id":54,"x":12,"y":10,"w":160,"h":16},{"op":"insert","parent":53,"child":54},{"op":"create","id":56,"kind":"text","privacy":"mask_text","gen":21},{"op":"frame","id":56,"x":12,"y":32,"w":280,"h":36},{"op":"insert","parent":53,"child":56},{"op":"create","id":51,"kind":"text","privacy":"mask_text","gen":22},{"op":"frame","id":51,"x":12,"y":10,"w":216,"h":36},{"op":"insert","parent":50,"child":51},{"op":"text","id":81,"display":"Sending...","masked":false,"char_len":10},{"op":"style","id":50,"bg":"#2563EBFF","radius":16,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"style","id":53,"bg":"#182030FF","radius":16,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"text","id":54,"display":"Agent #1 · Streaming","masked":false,"char_len":20},{"op":"text","id":56,"display":"[MASKED · 35 chars]","masked":true,"char_len":35},{"op":"text","id":51,"display":"[MASKED · 42 chars]","masked":true,"char_len":42},{"op":"tree_order","order":[1,10,20,21,23,25,26,30,31,32,34,40,50,51,53,54,56,90,91,92,93,80,81]}],"skipped":2},{"seq":17,"tUs":1814000,"surface":1,"epoch":1,"kind":"applied","batches":[5]},{"seq":18,"tUs":2500000,"surface":1,"epoch":1,"kind":"tap","x":341,"y":514,"target":92,"masked":false},{"seq":19,"tUs":2500000,"surface":1,"epoch":1,"kind":"mark","namespace":"chat","code":"send","request":2},{"seq":20,"tUs":2500000,"surface":1,"epoch":1,"kind":"mark","namespace":"agent","code":"request_start","request":2},{"seq":21,"tUs":2500000,"surface":1,"epoch":1,"kind":"commit","batch":6,"ops":[{"op":"scroll_content","id":30,"w":390,"h":476},{"op":"create","id":60,"kind":"view","privacy":"mask_text","gen":23},{"op":"frame","id":60,"x":156,"y":336,"w":220,"h":52},{"op":"insert","parent":30,"child":60},{"op":"create","id":63,"kind":"view","privacy":"mask_text","gen":24},{"op":"frame","id":63,"x":14,"y":400,"w":306,"h":76},{"op":"insert","parent":30,"child":63},{"op":"create","id":64,"kind":"text","privacy":"safe_static","gen":25},{"op":"frame","id":64,"x":12,"y":10,"w":170,"h":16},{"op":"insert","parent":63,"child":64},{"op":"create","id":66,"kind":"text","privacy":"mask_text","gen":26},{"op":"frame","id":66,"x":12,"y":32,"w":280,"h":36},{"op":"insert","parent":63,"child":66},{"op":"create","id":61,"kind":"text","privacy":"mask_text","gen":27},{"op":"frame","id":61,"x":12,"y":10,"w":196,"h":30},{"op":"insert","parent":60,"child":61},{"op":"style","id":60,"bg":"#2563EBFF","radius":16,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"style","id":63,"bg":"#172538FF","radius":16,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"text","id":64,"display":"Agent #2 · Thinking...","masked":false,"char_len":22},{"op":"text","id":66,"display":"[MASKED · 19 chars]","masked":true,"char_len":19},{"op":"text","id":61,"display":"[MASKED · 10 chars]","masked":true,"char_len":10},{"op":"tree_order","order":[1,10,20,21,23,25,26,30,31,32,34,40,50,51,53,54,56,60,61,63,64,66,90,91,92,93,80,81]}],"skipped":1},{"seq":22,"tUs":2513000,"surface":1,"epoch":1,"kind":"applied","batches":[6]},{"seq":23,"tUs":3200000,"surface":1,"epoch":1,"kind":"mark","namespace":"agent","code":"first_output","request":2},{"seq":24,"tUs":3200000,"surface":1,"epoch":1,"kind":"commit","batch":7,"ops":[{"op":"text","id":64,"display":"Agent #2 · Done (returned first)","masked":false,"char_len":32},{"op":"text","id":66,"display":"[MASKED · 53 chars]","masked":true,"char_len":53}],"skipped":0},{"seq":25,"tUs":3212000,"surface":1,"epoch":1,"kind":"applied","batches":[7]},{"seq":26,"tUs":3212000,"surface":1,"epoch":1,"kind":"mark","namespace":"agent","code":"finish","request":2},{"seq":27,"tUs":4300000,"surface":1,"epoch":1,"kind":"mark","namespace":"agent","code":"first_output","request":1},{"seq":28,"tUs":4300000,"surface":1,"epoch":1,"kind":"commit","batch":8,"ops":[{"op":"scroll_content","id":30,"w":390,"h":620},{"op":"create","id":70,"kind":"view","privacy":"mask_text","gen":28},{"op":"frame","id":70,"x":14,"y":488,"w":336,"h":132},{"op":"insert","parent":30,"child":70},{"op":"create","id":71,"kind":"text","privacy":"safe_static","gen":29},{"op":"frame","id":71,"x":13,"y":11,"w":200,"h":18},{"op":"insert","parent":70,"child":71},{"op":"create","id":73,"kind":"text","privacy":"mask_text","gen":30},{"op":"frame","id":73,"x":13,"y":37,"w":308,"h":34},{"op":"insert","parent":70,"child":73},{"op":"create","id":75,"kind":"image","privacy":"mask_text","gen":31},{"op":"placeholder","id":75,"control":"image","reason":"Media/native content redacted and rendered as placeholder in v2"},{"op":"frame","id":75,"x":13,"y":79,"w":308,"h":46},{"op":"insert","parent":70,"child":75},{"op":"text","id":54,"display":"Agent #1 · Done","masked":false,"char_len":15},{"op":"text","id":56,"display":"[MASKED · 66 chars]","masked":true,"char_len":66},{"op":"style","id":70,"bg":"#152A26FF","radius":16,"opacity":1,"overflow_hidden":false,"hidden":false,"border_color":"#22C55E80","border_width":1},{"op":"style","id":75,"bg":"#1F2937FF","radius":10,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"text","id":71,"display":"Agent #1 · Offscreen Reply","masked":false,"char_len":26},{"op":"text","id":73,"display":"[MASKED · 78 chars]","masked":true,"char_len":78},{"op":"tree_order","order":[1,10,20,21,23,25,26,30,31,32,34,40,50,51,53,54,56,60,61,63,64,66,70,71,73,75,90,91,92,93,80,81]}],"skipped":1},{"seq":29,"tUs":4314000,"surface":1,"epoch":1,"kind":"applied","batches":[8]},{"seq":30,"tUs":4314000,"surface":1,"epoch":1,"kind":"mark","namespace":"agent","code":"finish","request":1},{"seq":31,"tUs":5100000,"surface":1,"epoch":1,"kind":"tap","x":332,"y":74,"target":25,"masked":false},{"seq":32,"tUs":5100000,"surface":1,"epoch":1,"kind":"mark","namespace":"qa","code":"bookmark","request":1},{"seq":33,"tUs":6000000,"surface":1,"epoch":1,"kind":"viewport","w":390,"h":844,"inset":[47,0,34,0]},{"seq":34,"tUs":6000000,"surface":1,"epoch":1,"kind":"commit","batch":9,"ops":[{"op":"frame","id":30,"x":0,"y":101,"w":390,"h":655},{"op":"frame","id":90,"x":0,"y":756,"w":390,"h":64}],"skipped":0},{"seq":35,"tUs":6012000,"surface":1,"epoch":1,"kind":"applied","batches":[9]},{"seq":36,"tUs":6200000,"surface":1,"epoch":1,"kind":"scroll","id":30,"x":0,"y":48,"final":false},{"seq":37,"tUs":6240000,"surface":1,"epoch":1,"kind":"scroll","id":30,"x":0,"y":112,"final":false},{"seq":38,"tUs":6285000,"surface":1,"epoch":1,"kind":"scroll","id":30,"x":0,"y":176,"final":false},{"seq":39,"tUs":6340000,"surface":1,"epoch":1,"kind":"scroll","id":30,"x":0,"y":224,"final":false},{"seq":40,"tUs":6420000,"surface":1,"epoch":1,"kind":"scroll","id":30,"x":0,"y":248,"final":true},{"seq":41,"tUs":7400000,"surface":1,"epoch":1,"kind":"commit","batch":10,"ops":[{"op":"remove","id":80},{"op":"delete","id":81},{"op":"delete","id":80},{"op":"tree_order","order":[1,10,20,21,23,25,26,30,31,32,34,40,50,51,53,54,56,60,61,63,64,66,70,71,73,75,90,91,92,93]}],"skipped":0},{"seq":42,"tUs":7411000,"surface":1,"epoch":1,"kind":"applied","batches":[10]},{"seq":43,"tUs":8600000,"surface":1,"epoch":1,"kind":"commit","batch":11,"ops":[{"op":"scroll_content","id":30,"w":390,"h":684},{"op":"create","id":85,"kind":"view","privacy":"mask_text","gen":32},{"op":"frame","id":85,"x":14,"y":632,"w":320,"h":52},{"op":"insert","parent":30,"child":85},{"op":"create","id":86,"kind":"text","privacy":"safe_static","gen":33},{"op":"frame","id":86,"x":13,"y":15,"w":220,"h":20},{"op":"insert","parent":85,"child":86},{"op":"style","id":85,"bg":"#3B2B14FF","radius":14,"opacity":1,"overflow_hidden":false,"hidden":false,"border_color":"#F59E0B99","border_width":1},{"op":"text","id":86,"display":"Pending Commit (Unapplied)","masked":false,"char_len":26},{"op":"tree_order","order":[1,10,20,21,23,25,26,30,31,32,34,40,50,51,53,54,56,60,61,63,64,66,70,71,73,75,85,86,90,91,92,93]}],"skipped":1},{"seq":44,"tUs":9800000,"surface":1,"epoch":1,"kind":"gap","reason":"overflow","lost":18},{"seq":45,"tUs":10600000,"surface":1,"epoch":1,"kind":"mark","namespace":"system","code":"error"}]}},{"key":"demo-clean","label":"Demo 2 · Super-LOOI 完整无缺口对照会话","trace":{"version":"2.0","major":2,"minor":0,"sessionId":"sess_super_looi_chat_clean_v2","surfaceId":1,"root":1,"appVersion":"super-looi 0.9.4-beta (412)","platform":"iOS 18.2 (iPhone 16 Pro · 390×844 pt)","title":"Super-LOOI Chat · 完整无缺口对照会话","viewport":{"w":390,"h":844,"inset":[47,0,34,0]},"timeRange":{"startUs":0,"endUs":7411000,"durationUs":7411000},"privacyPolicy":{"defaultLevel":"mask_text","precedence":"MaskSubtree > MaskText > SafeStatic","inputRedaction":"len+composing+secure only (zero plaintext)","sensitiveTapRedaction":"strip inner target & fine coords inside MaskSubtree","safeStaticLabelCount":25},"markDictionary":[{"namespace":"chat","code":"send","label":"User Send","category":"interaction"},{"namespace":"agent","code":"request_start","label":"Agent Request Start","category":"agent"},{"namespace":"agent","code":"first_output","label":"Agent First Output","category":"agent"},{"namespace":"agent","code":"finish","label":"Agent Finish","category":"agent"},{"namespace":"agent","code":"error","label":"Agent Error","category":"error"},{"namespace":"qa","code":"bookmark","label":"Issue Bookmark","category":"bookmark"},{"namespace":"system","code":"error","label":"System Warning","category":"system"}],"coverage":{"supportedOps":["create","insert","remove","delete","frame","frame_from","frame_content","overflow","tree_order","style","text","input","scroll_content","modal","placeholder"],"placeholderKinds":{"image":1,"mask_subtree":1},"skippedItems":17,"notes":["ScrollBy items are not accumulated; absolute platform scroll offsets are authoritative.","GPU shaders, images, WebViews, and MaskSubtree interiors are redacted to placeholders.","Screen compositing completion is unknown; only engine commit and platform applied are attested."]},"integrity":{"status":"complete","gapCount":0,"lostOps":0,"committedBatches":10,"appliedBatches":10,"evictedCheckpoints":0,"eventCount":42,"eventsChecksum":"90a935bde73050d8","segmentChecksums":[{"startSeq":1,"endSeq":42,"eventCount":42,"byteLen":20574,"fnv1a64":"90a935bde73050d8"}],"stopReason":null},"events":[{"seq":1,"tUs":0,"surface":1,"epoch":1,"kind":"commit","batch":1,"ops":[{"op":"create","id":10,"kind":"view","privacy":"mask_text","gen":1},{"op":"insert","parent":1,"child":10},{"op":"create","id":20,"kind":"view","privacy":"mask_text","gen":2},{"op":"insert","parent":10,"child":20},{"op":"create","id":21,"kind":"text","privacy":"safe_static","gen":3},{"op":"insert","parent":20,"child":21},{"op":"create","id":23,"kind":"text","privacy":"safe_static","gen":4},{"op":"insert","parent":20,"child":23},{"op":"create","id":25,"kind":"view","privacy":"mask_text","gen":5},{"op":"insert","parent":20,"child":25},{"op":"create","id":26,"kind":"text","privacy":"safe_static","gen":6},{"op":"insert","parent":25,"child":26},{"op":"create","id":30,"kind":"scroll","privacy":"mask_text","gen":7},{"op":"insert","parent":10,"child":30},{"op":"create","id":90,"kind":"view","privacy":"mask_text","gen":8},{"op":"insert","parent":10,"child":90},{"op":"create","id":91,"kind":"input","privacy":"mask_text","gen":9},{"op":"insert","parent":90,"child":91},{"op":"create","id":92,"kind":"view","privacy":"mask_text","gen":10},{"op":"insert","parent":90,"child":92},{"op":"create","id":93,"kind":"text","privacy":"safe_static","gen":11},{"op":"insert","parent":92,"child":93},{"op":"style","id":10,"bg":"#0B0E14FF","radius":0,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"style","id":20,"bg":"#131823FF","radius":0,"opacity":1,"overflow_hidden":false,"hidden":false,"border_color":"#000000FF","border_width":1},{"op":"style","id":23,"bg":"#133829FF","radius":11,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"style","id":25,"bg":"#3B1F2BFF","radius":15,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"style","id":30,"radius":0,"opacity":1,"overflow_hidden":true,"hidden":false,"border_width":0},{"op":"style","id":90,"bg":"#131823FF","radius":0,"opacity":1,"overflow_hidden":false,"hidden":false,"border_color":"#242C3DFF","border_width":1},{"op":"style","id":91,"bg":"#1B2232FF","radius":20,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"input","id":91,"len":0,"composing":false,"secure":false},{"op":"style","id":92,"bg":"#2563EBFF","radius":20,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"frame","id":10,"x":0,"y":0,"w":390,"h":844},{"op":"frame","id":20,"x":0,"y":47,"w":390,"h":54},{"op":"frame","id":21,"x":16,"y":15,"w":120,"h":24},{"op":"frame","id":23,"x":184,"y":16,"w":58,"h":22},{"op":"frame","id":25,"x":290,"y":12,"w":84,"h":30},{"op":"frame","id":26,"x":8,"y":6,"w":68,"h":18},{"op":"frame","id":30,"x":0,"y":101,"w":390,"h":655},{"op":"scroll_content","id":30,"w":390,"h":168},{"op":"frame","id":90,"x":0,"y":756,"w":390,"h":64},{"op":"frame","id":91,"x":14,"y":13,"w":282,"h":40},{"op":"frame","id":92,"x":306,"y":13,"w":70,"h":40},{"op":"frame","id":93,"x":17,"y":10,"w":36,"h":20},{"op":"create","id":31,"kind":"view","privacy":"mask_text","gen":12},{"op":"frame","id":31,"x":14,"y":14,"w":292,"h":74},{"op":"insert","parent":30,"child":31},{"op":"create","id":40,"kind":"view","privacy":"mask_subtree","gen":13},{"op":"placeholder","id":40,"control":"sensitive_subtree","reason":"MaskSubtree policy stripped inner hierarchy and fine taps"},{"op":"frame","id":40,"x":14,"y":100,"w":362,"h":68},{"op":"insert","parent":30,"child":40},{"op":"create","id":32,"kind":"text","privacy":"safe_static","gen":14},{"op":"frame","id":32,"x":12,"y":10,"w":56,"h":16},{"op":"insert","parent":31,"child":32},{"op":"create","id":34,"kind":"text","privacy":"mask_text","gen":15},{"op":"frame","id":34,"x":12,"y":32,"w":264,"h":34},{"op":"insert","parent":31,"child":34},{"op":"text","id":21,"display":"Super-LOOI","masked":false,"char_len":10},{"op":"text","id":23,"display":"Online","masked":false,"char_len":6},{"op":"text","id":26,"display":"标记问题","masked":false,"char_len":4},{"op":"text","id":93,"display":"发送","masked":false,"char_len":2},{"op":"style","id":31,"bg":"#182030FF","radius":16,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"style","id":40,"bg":"#1E1B2EFF","radius":14,"opacity":1,"overflow_hidden":false,"hidden":false,"border_color":"#4C3F78FF","border_width":1},{"op":"text","id":32,"display":"Agent","masked":false,"char_len":5},{"op":"text","id":34,"display":"[MASKED · 49 chars]","masked":true,"char_len":49},{"op":"tree_order","order":[1,10,20,21,23,25,26,30,31,32,34,40,90,91,92,93]}],"skipped":13},{"seq":2,"tUs":0,"surface":1,"epoch":1,"kind":"checkpoint","state":{"root":1,"epoch":1,"viewport":{"w":390,"h":844,"inset":[47,0,34,0]},"nodes":{"1":{"id":1,"gen":0,"kind":"root","privacy":"mask_text","children":[10],"frame":[0,0,390,844],"style":{"radius":0,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"textMasked":false,"textCharLen":0,"scrollOffset":[0,0],"createdSeq":0,"lastChangeSeq":1,"lastChangeBatch":1},"10":{"id":10,"gen":1,"kind":"view","privacy":"mask_text","parent":1,"children":[20,30,90],"frame":[0,0,390,844],"style":{"bg":"#0B0E14FF","radius":0,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"textMasked":false,"textCharLen":0,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"20":{"id":20,"gen":2,"kind":"view","privacy":"mask_text","parent":10,"children":[21,23,25],"frame":[0,47,390,54],"style":{"bg":"#131823FF","radius":0,"opacity":1,"overflowHidden":false,"hidden":false,"borderColor":"#000000FF","borderWidth":1},"textMasked":false,"textCharLen":0,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"21":{"id":21,"gen":3,"kind":"text","privacy":"safe_static","parent":20,"children":[],"frame":[16,15,120,24],"style":{"radius":0,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"text":"Super-LOOI","textMasked":false,"textCharLen":10,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"23":{"id":23,"gen":4,"kind":"text","privacy":"safe_static","parent":20,"children":[],"frame":[184,16,58,22],"style":{"bg":"#133829FF","radius":11,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"text":"Online","textMasked":false,"textCharLen":6,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"25":{"id":25,"gen":5,"kind":"view","privacy":"mask_text","parent":20,"children":[26],"frame":[290,12,84,30],"style":{"bg":"#3B1F2BFF","radius":15,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"textMasked":false,"textCharLen":0,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"26":{"id":26,"gen":6,"kind":"text","privacy":"safe_static","parent":25,"children":[],"frame":[8,6,68,18],"style":{"radius":0,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"text":"标记问题","textMasked":false,"textCharLen":4,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"30":{"id":30,"gen":7,"kind":"scroll","privacy":"mask_text","parent":10,"children":[31,40],"frame":[0,101,390,655],"style":{"radius":0,"opacity":1,"overflowHidden":true,"hidden":false,"borderWidth":0},"textMasked":false,"textCharLen":0,"scrollContent":[390,168],"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"31":{"id":31,"gen":12,"kind":"view","privacy":"mask_text","parent":30,"children":[32,34],"frame":[14,14,292,74],"style":{"bg":"#182030FF","radius":16,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"textMasked":false,"textCharLen":0,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"32":{"id":32,"gen":14,"kind":"text","privacy":"safe_static","parent":31,"children":[],"frame":[12,10,56,16],"style":{"radius":0,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"text":"Agent","textMasked":false,"textCharLen":5,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"34":{"id":34,"gen":15,"kind":"text","privacy":"mask_text","parent":31,"children":[],"frame":[12,32,264,34],"style":{"radius":0,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"text":"[MASKED · 49 chars]","textMasked":true,"textCharLen":49,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"40":{"id":40,"gen":13,"kind":"view","privacy":"mask_subtree","parent":30,"children":[],"frame":[14,100,362,68],"style":{"bg":"#1E1B2EFF","radius":14,"opacity":1,"overflowHidden":false,"hidden":false,"borderColor":"#4C3F78FF","borderWidth":1},"textMasked":false,"textCharLen":0,"scrollOffset":[0,0],"placeholder":{"control":"sensitive_subtree","reason":"MaskSubtree policy stripped inner hierarchy and fine taps"},"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"90":{"id":90,"gen":8,"kind":"view","privacy":"mask_text","parent":10,"children":[91,92],"frame":[0,756,390,64],"style":{"bg":"#131823FF","radius":0,"opacity":1,"overflowHidden":false,"hidden":false,"borderColor":"#242C3DFF","borderWidth":1},"textMasked":false,"textCharLen":0,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"91":{"id":91,"gen":9,"kind":"input","privacy":"mask_text","parent":90,"children":[],"frame":[14,13,282,40],"style":{"bg":"#1B2232FF","radius":20,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"textMasked":false,"textCharLen":0,"inputState":{"len":0,"composing":false,"secure":false},"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"92":{"id":92,"gen":10,"kind":"view","privacy":"mask_text","parent":90,"children":[93],"frame":[306,13,70,40],"style":{"bg":"#2563EBFF","radius":20,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"textMasked":false,"textCharLen":0,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1},"93":{"id":93,"gen":11,"kind":"text","privacy":"safe_static","parent":92,"children":[],"frame":[17,10,36,20],"style":{"radius":0,"opacity":1,"overflowHidden":false,"hidden":false,"borderWidth":0},"text":"发送","textMasked":false,"textCharLen":2,"scrollOffset":[0,0],"createdSeq":1,"lastChangeSeq":1,"lastChangeBatch":1}},"treeOrder":[1,10,20,21,23,25,26,30,31,32,34,40,90,91,92,93],"unappliedBatches":[1],"appliedBatches":[],"nextGen":16,"corrupted":false},"throughSeq":1},{"seq":3,"tUs":14000,"surface":1,"epoch":1,"kind":"applied","batches":[1]},{"seq":4,"tUs":700000,"surface":1,"epoch":1,"kind":"tap","x":195,"y":235,"target":40,"masked":true},{"seq":5,"tUs":1000000,"surface":1,"epoch":1,"kind":"tap","x":152,"y":774,"target":91,"masked":false},{"seq":6,"tUs":1120000,"surface":1,"epoch":1,"kind":"viewport","w":390,"h":844,"inset":[47,0,302,0]},{"seq":7,"tUs":1120000,"surface":1,"epoch":1,"kind":"commit","batch":2,"ops":[{"op":"frame","id":30,"x":0,"y":101,"w":390,"h":387},{"op":"frame","id":90,"x":0,"y":488,"w":390,"h":64}],"skipped":0},{"seq":8,"tUs":1131000,"surface":1,"epoch":1,"kind":"applied","batches":[2]},{"seq":9,"tUs":1320000,"surface":1,"epoch":1,"kind":"commit","batch":3,"ops":[{"op":"input","id":91,"len":4,"composing":true,"secure":false}],"skipped":0},{"seq":10,"tUs":1328000,"surface":1,"epoch":1,"kind":"applied","batches":[3]},{"seq":11,"tUs":1520000,"surface":1,"epoch":1,"kind":"commit","batch":4,"ops":[{"op":"input","id":91,"len":42,"composing":false,"secure":false}],"skipped":0},{"seq":12,"tUs":1529000,"surface":1,"epoch":1,"kind":"applied","batches":[4]},{"seq":13,"tUs":1800000,"surface":1,"epoch":1,"kind":"tap","x":341,"y":514,"target":92,"masked":false},{"seq":14,"tUs":1800000,"surface":1,"epoch":1,"kind":"mark","namespace":"chat","code":"send","request":1},{"seq":15,"tUs":1800000,"surface":1,"epoch":1,"kind":"mark","namespace":"agent","code":"request_start","request":1},{"seq":16,"tUs":1800000,"surface":1,"epoch":1,"kind":"commit","batch":5,"ops":[{"op":"create","id":80,"kind":"view","privacy":"mask_text","gen":16},{"op":"insert","parent":10,"child":80},{"op":"create","id":81,"kind":"text","privacy":"safe_static","gen":17},{"op":"insert","parent":80,"child":81},{"op":"input","id":91,"len":0,"composing":false,"secure":false},{"op":"style","id":80,"bg":"#1D4ED8E6","radius":14,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"scroll_content","id":30,"w":390,"h":324},{"op":"frame","id":80,"x":125,"y":112,"w":140,"h":28},{"op":"frame","id":81,"x":30,"y":6,"w":80,"h":16},{"op":"create","id":50,"kind":"view","privacy":"mask_text","gen":18},{"op":"frame","id":50,"x":136,"y":180,"w":240,"h":56},{"op":"insert","parent":30,"child":50},{"op":"create","id":53,"kind":"view","privacy":"mask_text","gen":19},{"op":"frame","id":53,"x":14,"y":248,"w":306,"h":76},{"op":"insert","parent":30,"child":53},{"op":"create","id":54,"kind":"text","privacy":"safe_static","gen":20},{"op":"frame","id":54,"x":12,"y":10,"w":160,"h":16},{"op":"insert","parent":53,"child":54},{"op":"create","id":56,"kind":"text","privacy":"mask_text","gen":21},{"op":"frame","id":56,"x":12,"y":32,"w":280,"h":36},{"op":"insert","parent":53,"child":56},{"op":"create","id":51,"kind":"text","privacy":"mask_text","gen":22},{"op":"frame","id":51,"x":12,"y":10,"w":216,"h":36},{"op":"insert","parent":50,"child":51},{"op":"text","id":81,"display":"Sending...","masked":false,"char_len":10},{"op":"style","id":50,"bg":"#2563EBFF","radius":16,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"style","id":53,"bg":"#182030FF","radius":16,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"text","id":54,"display":"Agent #1 · Streaming","masked":false,"char_len":20},{"op":"text","id":56,"display":"[MASKED · 35 chars]","masked":true,"char_len":35},{"op":"text","id":51,"display":"[MASKED · 42 chars]","masked":true,"char_len":42},{"op":"tree_order","order":[1,10,20,21,23,25,26,30,31,32,34,40,50,51,53,54,56,90,91,92,93,80,81]}],"skipped":2},{"seq":17,"tUs":1814000,"surface":1,"epoch":1,"kind":"applied","batches":[5]},{"seq":18,"tUs":2500000,"surface":1,"epoch":1,"kind":"tap","x":341,"y":514,"target":92,"masked":false},{"seq":19,"tUs":2500000,"surface":1,"epoch":1,"kind":"mark","namespace":"chat","code":"send","request":2},{"seq":20,"tUs":2500000,"surface":1,"epoch":1,"kind":"mark","namespace":"agent","code":"request_start","request":2},{"seq":21,"tUs":2500000,"surface":1,"epoch":1,"kind":"commit","batch":6,"ops":[{"op":"scroll_content","id":30,"w":390,"h":476},{"op":"create","id":60,"kind":"view","privacy":"mask_text","gen":23},{"op":"frame","id":60,"x":156,"y":336,"w":220,"h":52},{"op":"insert","parent":30,"child":60},{"op":"create","id":63,"kind":"view","privacy":"mask_text","gen":24},{"op":"frame","id":63,"x":14,"y":400,"w":306,"h":76},{"op":"insert","parent":30,"child":63},{"op":"create","id":64,"kind":"text","privacy":"safe_static","gen":25},{"op":"frame","id":64,"x":12,"y":10,"w":170,"h":16},{"op":"insert","parent":63,"child":64},{"op":"create","id":66,"kind":"text","privacy":"mask_text","gen":26},{"op":"frame","id":66,"x":12,"y":32,"w":280,"h":36},{"op":"insert","parent":63,"child":66},{"op":"create","id":61,"kind":"text","privacy":"mask_text","gen":27},{"op":"frame","id":61,"x":12,"y":10,"w":196,"h":30},{"op":"insert","parent":60,"child":61},{"op":"style","id":60,"bg":"#2563EBFF","radius":16,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"style","id":63,"bg":"#172538FF","radius":16,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"text","id":64,"display":"Agent #2 · Thinking...","masked":false,"char_len":22},{"op":"text","id":66,"display":"[MASKED · 19 chars]","masked":true,"char_len":19},{"op":"text","id":61,"display":"[MASKED · 10 chars]","masked":true,"char_len":10},{"op":"tree_order","order":[1,10,20,21,23,25,26,30,31,32,34,40,50,51,53,54,56,60,61,63,64,66,90,91,92,93,80,81]}],"skipped":1},{"seq":22,"tUs":2513000,"surface":1,"epoch":1,"kind":"applied","batches":[6]},{"seq":23,"tUs":3200000,"surface":1,"epoch":1,"kind":"mark","namespace":"agent","code":"first_output","request":2},{"seq":24,"tUs":3200000,"surface":1,"epoch":1,"kind":"commit","batch":7,"ops":[{"op":"text","id":64,"display":"Agent #2 · Done (returned first)","masked":false,"char_len":32},{"op":"text","id":66,"display":"[MASKED · 53 chars]","masked":true,"char_len":53}],"skipped":0},{"seq":25,"tUs":3212000,"surface":1,"epoch":1,"kind":"applied","batches":[7]},{"seq":26,"tUs":3212000,"surface":1,"epoch":1,"kind":"mark","namespace":"agent","code":"finish","request":2},{"seq":27,"tUs":4300000,"surface":1,"epoch":1,"kind":"mark","namespace":"agent","code":"first_output","request":1},{"seq":28,"tUs":4300000,"surface":1,"epoch":1,"kind":"commit","batch":8,"ops":[{"op":"scroll_content","id":30,"w":390,"h":620},{"op":"create","id":70,"kind":"view","privacy":"mask_text","gen":28},{"op":"frame","id":70,"x":14,"y":488,"w":336,"h":132},{"op":"insert","parent":30,"child":70},{"op":"create","id":71,"kind":"text","privacy":"safe_static","gen":29},{"op":"frame","id":71,"x":13,"y":11,"w":200,"h":18},{"op":"insert","parent":70,"child":71},{"op":"create","id":73,"kind":"text","privacy":"mask_text","gen":30},{"op":"frame","id":73,"x":13,"y":37,"w":308,"h":34},{"op":"insert","parent":70,"child":73},{"op":"create","id":75,"kind":"image","privacy":"mask_text","gen":31},{"op":"placeholder","id":75,"control":"image","reason":"Media/native content redacted and rendered as placeholder in v2"},{"op":"frame","id":75,"x":13,"y":79,"w":308,"h":46},{"op":"insert","parent":70,"child":75},{"op":"text","id":54,"display":"Agent #1 · Done","masked":false,"char_len":15},{"op":"text","id":56,"display":"[MASKED · 66 chars]","masked":true,"char_len":66},{"op":"style","id":70,"bg":"#152A26FF","radius":16,"opacity":1,"overflow_hidden":false,"hidden":false,"border_color":"#22C55E80","border_width":1},{"op":"style","id":75,"bg":"#1F2937FF","radius":10,"opacity":1,"overflow_hidden":false,"hidden":false,"border_width":0},{"op":"text","id":71,"display":"Agent #1 · Offscreen Reply","masked":false,"char_len":26},{"op":"text","id":73,"display":"[MASKED · 78 chars]","masked":true,"char_len":78},{"op":"tree_order","order":[1,10,20,21,23,25,26,30,31,32,34,40,50,51,53,54,56,60,61,63,64,66,70,71,73,75,90,91,92,93,80,81]}],"skipped":1},{"seq":29,"tUs":4314000,"surface":1,"epoch":1,"kind":"applied","batches":[8]},{"seq":30,"tUs":4314000,"surface":1,"epoch":1,"kind":"mark","namespace":"agent","code":"finish","request":1},{"seq":31,"tUs":5100000,"surface":1,"epoch":1,"kind":"tap","x":332,"y":74,"target":25,"masked":false},{"seq":32,"tUs":5100000,"surface":1,"epoch":1,"kind":"mark","namespace":"qa","code":"bookmark","request":1},{"seq":33,"tUs":6000000,"surface":1,"epoch":1,"kind":"viewport","w":390,"h":844,"inset":[47,0,34,0]},{"seq":34,"tUs":6000000,"surface":1,"epoch":1,"kind":"commit","batch":9,"ops":[{"op":"frame","id":30,"x":0,"y":101,"w":390,"h":655},{"op":"frame","id":90,"x":0,"y":756,"w":390,"h":64}],"skipped":0},{"seq":35,"tUs":6012000,"surface":1,"epoch":1,"kind":"applied","batches":[9]},{"seq":36,"tUs":6200000,"surface":1,"epoch":1,"kind":"scroll","id":30,"x":0,"y":48,"final":false},{"seq":37,"tUs":6240000,"surface":1,"epoch":1,"kind":"scroll","id":30,"x":0,"y":112,"final":false},{"seq":38,"tUs":6285000,"surface":1,"epoch":1,"kind":"scroll","id":30,"x":0,"y":176,"final":false},{"seq":39,"tUs":6340000,"surface":1,"epoch":1,"kind":"scroll","id":30,"x":0,"y":224,"final":false},{"seq":40,"tUs":6420000,"surface":1,"epoch":1,"kind":"scroll","id":30,"x":0,"y":248,"final":true},{"seq":41,"tUs":7400000,"surface":1,"epoch":1,"kind":"commit","batch":10,"ops":[{"op":"remove","id":80},{"op":"delete","id":81},{"op":"delete","id":80},{"op":"tree_order","order":[1,10,20,21,23,25,26,30,31,32,34,40,50,51,53,54,56,60,61,63,64,66,70,71,73,75,90,91,92,93]}],"skipped":0},{"seq":42,"tUs":7411000,"surface":1,"epoch":1,"kind":"applied","batches":[10]}]}}];</script>
+  <script type="module">// Pure offline replay engine for NSH Replay Protocol v2.0.
+// Shared by the standalone browser player and Node.js acceptance test suite.
+
+const PROTOCOL_MAJOR = 2;
+
+const DEFAULT_IMPORT_LIMITS = Object.freeze({
+  maxFileBytes: 32 * 1024 * 1024,
+  maxNodes: 20_000,
+  maxTreeDepth: 128,
+  maxCoordAbs: 100_000,
+});
+
+const COLOR_RE = /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/;
+
+function isValidColor(str) {
+  return typeof str === "string" && COLOR_RE.test(str);
+}
+
+function checkCoord(val, limit, seq) {
+  if (typeof val !== "number" || !Number.isFinite(val) || Math.abs(val) > limit) {
+    throw new Error(`Out-of-bounds or non-finite coordinate (${val}) at seq ${seq}`);
+  }
+}
+
+function validateTreeStructure(parents, maxDepth, seq) {
+  let maxDepthSeen = 0;
+  for (const id of parents.keys()) {
+    let cursor = id;
+    let depth = 0;
+    const seen = new Set();
+    while (cursor != null) {
+      if (seen.has(cursor)) {
+        throw new Error(`Cycle detected involving node #${cursor} at seq ${seq}`);
+      }
+      seen.add(cursor);
+      depth += 1;
+      if (depth > maxDepth) {
+        throw new Error(`Tree depth exceeded limit (${depth} > ${maxDepth}) at seq ${seq}`);
+      }
+      cursor = parents.get(cursor) ?? null;
+    }
+    if (depth > maxDepthSeen) maxDepthSeen = depth;
+  }
+  return maxDepthSeen;
+}
+
+function validateTrace(trace, byteLength = null, limits = DEFAULT_IMPORT_LIMITS) {
+  if (byteLength != null && byteLength > limits.maxFileBytes) {
+    throw new Error(`File exceeds size limit (${byteLength} > ${limits.maxFileBytes} bytes)`);
+  }
+  if (!trace || typeof trace !== "object") {
+    throw new Error("Invalid trace: root must be a JSON object");
+  }
+  if (trace.major !== PROTOCOL_MAJOR) {
+    throw new Error(`Unsupported protocol major version: ${trace.major} (expected ${PROTOCOL_MAJOR})`);
+  }
+  if (!Array.isArray(trace.events)) {
+    throw new Error("Invalid trace: missing events array");
+  }
+  if (!trace.integrity || typeof trace.integrity !== "object") {
+    throw new Error("Invalid trace: missing integrity header");
+  }
+  if (trace.integrity.eventCount !== trace.events.length) {
+    throw new Error(
+      `Trace truncated: header reports ${trace.integrity.eventCount} events, found ${trace.events.length}`
+    );
+  }
+  if (Array.isArray(trace.integrity.segmentChecksums) && trace.integrity.segmentChecksums.length > 0) {
+    let covered = 0;
+    for (const seg of trace.integrity.segmentChecksums) {
+      covered += seg.eventCount || 0;
+    }
+    if (covered !== trace.events.length) {
+      throw new Error(
+        `Segment index mismatch: segments cover ${covered} events, file has ${trace.events.length}`
+      );
+    }
+  }
+  if (!trace.viewport || !Array.isArray(trace.viewport.inset) || trace.viewport.inset.length !== 4) {
+    throw new Error("Invalid trace: malformed viewport header");
+  }
+  checkCoord(trace.viewport.w, limits.maxCoordAbs, 0);
+  checkCoord(trace.viewport.h, limits.maxCoordAbs, 0);
+  for (const ins of trace.viewport.inset) {
+    checkCoord(ins, limits.maxCoordAbs, 0);
+  }
+
+  let prevSeq = -1;
+  let activeEpoch = 0;
+  const parents = new Map([[trace.root, null]]);
+  let maxNodesSeen = 1;
+  let maxDepthSeen = 1;
+  let gapCount = 0;
+
+  for (let i = 0; i < trace.events.length; i += 1) {
+    const ev = trace.events[i];
+    if (!ev || typeof ev !== "object" || typeof ev.seq !== "number") {
+      throw new Error(`Malformed event at index ${i}`);
+    }
+    if (i > 0 && ev.seq <= prevSeq) {
+      throw new Error(`Non-monotonic seq at index ${i}: prev=${prevSeq}, curr=${ev.seq}`);
+    }
+    prevSeq = ev.seq;
+
+    if (ev.epoch > activeEpoch) {
+      activeEpoch = ev.epoch;
+      parents.clear();
+      parents.set(trace.root, null);
+    }
+
+    if (ev.kind === "commit") {
+      if (!Array.isArray(ev.ops)) {
+        throw new Error(`Commit event at seq ${ev.seq} missing ops array`);
+      }
+      for (const op of ev.ops) {
+        switch (op.op) {
+          case "create":
+            if (parents.has(op.id)) {
+              throw new Error(`Duplicate create for active node #${op.id} at seq ${ev.seq}`);
+            }
+            parents.set(op.id, null);
+            if (parents.size > limits.maxNodes) {
+              throw new Error(`Node count exceeded limit (${parents.size} > ${limits.maxNodes}) at seq ${ev.seq}`);
+            }
+            if (parents.size > maxNodesSeen) maxNodesSeen = parents.size;
+            break;
+          case "insert":
+            if (op.parent === op.child) {
+              throw new Error(`Self-parent cycle on node #${op.child} at seq ${ev.seq}`);
+            }
+            parents.set(op.child, op.parent);
+            break;
+          case "remove":
+            if (parents.has(op.id)) parents.set(op.id, null);
+            break;
+          case "delete":
+            parents.delete(op.id);
+            for (const [nid, pid] of parents.entries()) {
+              if (pid === op.id) parents.set(nid, null);
+            }
+            break;
+          case "frame":
+            checkCoord(op.x, limits.maxCoordAbs, ev.seq);
+            checkCoord(op.y, limits.maxCoordAbs, ev.seq);
+            checkCoord(op.w, limits.maxCoordAbs, ev.seq);
+            checkCoord(op.h, limits.maxCoordAbs, ev.seq);
+            break;
+          case "frame_from":
+            if (Array.isArray(op.rates)) {
+              for (const r of op.rates) checkCoord(r, limits.maxCoordAbs, ev.seq);
+            }
+            break;
+          case "frame_content":
+            checkCoord(op.w, limits.maxCoordAbs, ev.seq);
+            checkCoord(op.h, limits.maxCoordAbs, ev.seq);
+            break;
+          case "overflow":
+            if (Array.isArray(op.extent)) {
+              for (const v of op.extent) checkCoord(v, limits.maxCoordAbs, ev.seq);
+            }
+            break;
+          case "style":
+            if (op.bg != null && !isValidColor(op.bg)) {
+              throw new Error(`Invalid background color '${op.bg}' at seq ${ev.seq}`);
+            }
+            if (op.border_color != null && !isValidColor(op.border_color)) {
+              throw new Error(`Invalid border color '${op.border_color}' at seq ${ev.seq}`);
+            }
+            checkCoord(op.radius ?? 0, limits.maxCoordAbs, ev.seq);
+            if (typeof op.opacity !== "number" || !Number.isFinite(op.opacity) || op.opacity < 0 || op.opacity > 1) {
+              throw new Error(`Invalid opacity ${op.opacity} at seq ${ev.seq}`);
+            }
+            break;
+          case "scroll_content":
+            checkCoord(op.w, limits.maxCoordAbs, ev.seq);
+            checkCoord(op.h, limits.maxCoordAbs, ev.seq);
+            break;
+          case "tree_order":
+          case "text":
+          case "input":
+          case "modal":
+          case "placeholder":
+            break;
+          default:
+            throw new Error(`Unknown structural op '${op.op}' at seq ${ev.seq}`);
+        }
+      }
+      const depth = validateTreeStructure(parents, limits.maxTreeDepth, ev.seq);
+      if (depth > maxDepthSeen) maxDepthSeen = depth;
+    } else if (ev.kind === "tap") {
+      checkCoord(ev.x, limits.maxCoordAbs, ev.seq);
+      checkCoord(ev.y, limits.maxCoordAbs, ev.seq);
+    } else if (ev.kind === "scroll") {
+      checkCoord(ev.x, limits.maxCoordAbs, ev.seq);
+      checkCoord(ev.y, limits.maxCoordAbs, ev.seq);
+    } else if (ev.kind === "viewport") {
+      checkCoord(ev.w, limits.maxCoordAbs, ev.seq);
+      checkCoord(ev.h, limits.maxCoordAbs, ev.seq);
+      if (!Array.isArray(ev.inset) || ev.inset.length !== 4) {
+        throw new Error(`Invalid viewport inset at seq ${ev.seq}`);
+      }
+      for (const ins of ev.inset) checkCoord(ins, limits.maxCoordAbs, ev.seq);
+    } else if (ev.kind === "checkpoint") {
+      const nodesObj = ev.state?.nodes || {};
+      const entries = Object.entries(nodesObj);
+      if (entries.length > limits.maxNodes) {
+        throw new Error(`Checkpoint node count exceeded limit at seq ${ev.seq}`);
+      }
+      parents.clear();
+      for (const [k, n] of entries) {
+        const nid = Number(k);
+        for (const c of n.frame || [0, 0, 0, 0]) checkCoord(c, limits.maxCoordAbs, ev.seq);
+        if (n.style?.bg != null && !isValidColor(n.style.bg)) {
+          throw new Error(`Invalid checkpoint color '${n.style.bg}' at seq ${ev.seq}`);
+        }
+        parents.set(nid, n.parent ?? null);
+      }
+      const depth = validateTreeStructure(parents, limits.maxTreeDepth, ev.seq);
+      if (depth > maxDepthSeen) maxDepthSeen = depth;
+      if (parents.size > maxNodesSeen) maxNodesSeen = parents.size;
+    } else if (ev.kind === "gap") {
+      gapCount += 1;
+    }
+  }
+
+  return {
+    eventCount: trace.events.length,
+    maxNodesSeen,
+    maxDepthSeen,
+    gapCount,
+  };
+}
+
+function lifecycleKey(surface, epoch, id, createdSeq) {
+  return `s${surface}:e${epoch}:n${id}:c${createdSeq}`;
+}
+
+function makeEmptyMirror(root, epoch, viewport) {
+  const nodes = new Map();
+  nodes.set(root, {
+    id: root,
+    gen: 0,
+    kind: "root",
+    privacy: "mask_text",
+    parent: null,
+    children: [],
+    frame: [0, 0, viewport.w, viewport.h],
+    frameFrom: null,
+    frameContent: null,
+    overflowExtent: null,
+    style: {
+      bg: null,
+      radius: 0,
+      opacity: 1,
+      overflowHidden: false,
+      hidden: false,
+      borderColor: null,
+      borderWidth: 0,
+    },
+    text: null,
+    textMasked: false,
+    textCharLen: 0,
+    inputState: null,
+    scrollContent: null,
+    scrollOffset: [0, 0],
+    modalState: null,
+    placeholder: null,
+    createdSeq: 0,
+    lastChangeSeq: 0,
+    lastChangeBatch: null,
+  });
+  return {
+    root,
+    epoch,
+    viewport: { w: viewport.w, h: viewport.h, inset: [...viewport.inset] },
+    nodes,
+    treeOrder: [root],
+    unappliedBatches: [],
+    appliedBatches: [],
+    nextGen: 1,
+    corrupted: false,
+    activeGap: null,
+  };
+}
+
+function cloneMirrorFromCheckpoint(cpState) {
+  const nodes = new Map();
+  for (const [k, n] of Object.entries(cpState.nodes || {})) {
+    const id = Number(k);
+    nodes.set(id, {
+      id: n.id,
+      gen: n.gen ?? 0,
+      kind: n.kind,
+      privacy: n.privacy,
+      parent: n.parent ?? null,
+      children: Array.isArray(n.children) ? [...n.children] : [],
+      frame: Array.isArray(n.frame) ? [...n.frame] : [0, 0, 0, 0],
+      frameFrom: n.frameFrom ? { ...n.frameFrom, rates: [...n.frameFrom.rates] } : null,
+      frameContent: n.frameContent ? { ...n.frameContent } : null,
+      overflowExtent: Array.isArray(n.overflowExtent) ? [...n.overflowExtent] : null,
+      style: {
+        bg: n.style?.bg ?? null,
+        radius: n.style?.radius ?? 0,
+        opacity: n.style?.opacity ?? 1,
+        overflowHidden: Boolean(n.style?.overflowHidden),
+        hidden: Boolean(n.style?.hidden),
+        borderColor: n.style?.borderColor ?? null,
+        borderWidth: n.style?.borderWidth ?? 0,
+      },
+      text: n.text ?? null,
+      textMasked: Boolean(n.textMasked),
+      textCharLen: n.textCharLen ?? 0,
+      inputState: n.inputState ? { ...n.inputState } : null,
+      scrollContent: Array.isArray(n.scrollContent) ? [...n.scrollContent] : null,
+      scrollOffset: Array.isArray(n.scrollOffset) ? [...n.scrollOffset] : [0, 0],
+      modalState: n.modalState ? { ...n.modalState } : null,
+      placeholder: n.placeholder ? { ...n.placeholder } : null,
+      createdSeq: n.createdSeq ?? 0,
+      lastChangeSeq: n.lastChangeSeq ?? 0,
+      lastChangeBatch: n.lastChangeBatch ?? null,
+    });
+  }
+  return {
+    root: cpState.root,
+    epoch: cpState.epoch,
+    viewport: {
+      w: cpState.viewport.w,
+      h: cpState.viewport.h,
+      inset: [...cpState.viewport.inset],
+    },
+    nodes,
+    treeOrder: Array.isArray(cpState.treeOrder) ? [...cpState.treeOrder] : [cpState.root],
+    unappliedBatches: Array.isArray(cpState.unappliedBatches) ? [...cpState.unappliedBatches] : [],
+    appliedBatches: Array.isArray(cpState.appliedBatches) ? [...cpState.appliedBatches] : [],
+    nextGen: cpState.nextGen ?? 1,
+    corrupted: Boolean(cpState.corrupted),
+    activeGap: null,
+  };
+}
+
+function applyOpToMirror(mirror, op, seq, batch) {
+  switch (op.op) {
+    case "create": {
+      const gen = op.gen > 0 ? op.gen : mirror.nextGen++;
+      if (op.gen >= mirror.nextGen) mirror.nextGen = op.gen + 1;
+      mirror.nodes.set(op.id, {
+        id: op.id,
+        gen,
+        kind: op.kind,
+        privacy: op.privacy,
+        parent: null,
+        children: [],
+        frame: [0, 0, 0, 0],
+        frameFrom: null,
+        frameContent: null,
+        overflowExtent: null,
+        style: {
+          bg: null,
+          radius: 0,
+          opacity: 1,
+          overflowHidden: false,
+          hidden: false,
+          borderColor: null,
+          borderWidth: 0,
+        },
+        text: null,
+        textMasked: false,
+        textCharLen: 0,
+        inputState: null,
+        scrollContent: null,
+        scrollOffset: [0, 0],
+        modalState: null,
+        placeholder: null,
+        createdSeq: seq,
+        lastChangeSeq: seq,
+        lastChangeBatch: batch,
+      });
+      break;
+    }
+    case "insert": {
+      const child = mirror.nodes.get(op.child);
+      if (child && child.parent != null) {
+        const oldP = mirror.nodes.get(child.parent);
+        if (oldP) oldP.children = oldP.children.filter((c) => c !== op.child);
+      }
+      const parent = mirror.nodes.get(op.parent);
+      if (parent) {
+        parent.children = parent.children.filter((c) => c !== op.child);
+        if (op.before != null) {
+          const idx = parent.children.indexOf(op.before);
+          if (idx >= 0) parent.children.splice(idx, 0, op.child);
+          else parent.children.push(op.child);
+        } else {
+          parent.children.push(op.child);
+        }
+        parent.lastChangeSeq = seq;
+        parent.lastChangeBatch = batch;
+      }
+      if (child) {
+        child.parent = op.parent;
+        child.lastChangeSeq = seq;
+        child.lastChangeBatch = batch;
+      }
+      break;
+    }
+    case "remove": {
+      const node = mirror.nodes.get(op.id);
+      if (node && node.parent != null) {
+        const p = mirror.nodes.get(node.parent);
+        if (p) {
+          p.children = p.children.filter((c) => c !== op.id);
+          p.lastChangeSeq = seq;
+          p.lastChangeBatch = batch;
+        }
+      }
+      if (node) {
+        node.parent = null;
+        node.lastChangeSeq = seq;
+        node.lastChangeBatch = batch;
+      }
+      break;
+    }
+    case "delete": {
+      const removed = mirror.nodes.get(op.id);
+      if (removed) {
+        if (removed.parent != null) {
+          const p = mirror.nodes.get(removed.parent);
+          if (p) p.children = p.children.filter((c) => c !== op.id);
+        }
+        for (const cid of removed.children) {
+          const cn = mirror.nodes.get(cid);
+          if (cn && cn.parent === op.id) cn.parent = null;
+        }
+        mirror.nodes.delete(op.id);
+      }
+      mirror.treeOrder = mirror.treeOrder.filter((n) => n !== op.id);
+      break;
+    }
+    case "frame": {
+      const node = mirror.nodes.get(op.id);
+      if (node) {
+        node.frame = [op.x, op.y, op.w, op.h];
+        node.frameFrom = null;
+        node.lastChangeSeq = seq;
+        node.lastChangeBatch = batch;
+      }
+      break;
+    }
+    case "frame_from": {
+      const node = mirror.nodes.get(op.id);
+      if (node) {
+        node.frameFrom = {
+          from: op.from,
+          rates: [...op.rates],
+          side: op.side ?? null,
+        };
+        node.lastChangeSeq = seq;
+        node.lastChangeBatch = batch;
+      }
+      break;
+    }
+    case "frame_content": {
+      const node = mirror.nodes.get(op.id);
+      if (node) {
+        node.frameContent = { resize: op.resize, w: op.w, h: op.h };
+        node.lastChangeSeq = seq;
+        node.lastChangeBatch = batch;
+      }
+      break;
+    }
+    case "overflow": {
+      const node = mirror.nodes.get(op.id);
+      if (node) {
+        node.overflowExtent = Array.isArray(op.extent) ? [...op.extent] : null;
+        node.lastChangeSeq = seq;
+        node.lastChangeBatch = batch;
+      }
+      break;
+    }
+    case "tree_order": {
+      mirror.treeOrder = [...op.order];
+      break;
+    }
+    case "style": {
+      const node = mirror.nodes.get(op.id);
+      if (node) {
+        node.style = {
+          bg: op.bg ?? null,
+          radius: op.radius ?? 0,
+          opacity: op.opacity ?? 1,
+          overflowHidden: Boolean(op.overflow_hidden),
+          hidden: Boolean(op.hidden),
+          borderColor: op.border_color ?? null,
+          borderWidth: op.border_width ?? 0,
+        };
+        node.lastChangeSeq = seq;
+        node.lastChangeBatch = batch;
+      }
+      break;
+    }
+    case "text": {
+      const node = mirror.nodes.get(op.id);
+      if (node) {
+        node.text = op.display;
+        node.textMasked = Boolean(op.masked);
+        node.textCharLen = op.char_len ?? 0;
+        node.lastChangeSeq = seq;
+        node.lastChangeBatch = batch;
+      }
+      break;
+    }
+    case "input": {
+      const node = mirror.nodes.get(op.id);
+      if (node) {
+        node.inputState = {
+          len: op.len ?? 0,
+          composing: Boolean(op.composing),
+          secure: Boolean(op.secure),
+        };
+        node.lastChangeSeq = seq;
+        node.lastChangeBatch = batch;
+      }
+      break;
+    }
+    case "scroll_content": {
+      const node = mirror.nodes.get(op.id);
+      if (node) {
+        node.scrollContent = [op.w, op.h];
+        node.lastChangeSeq = seq;
+        node.lastChangeBatch = batch;
+      }
+      break;
+    }
+    case "modal": {
+      const node = mirror.nodes.get(op.id);
+      if (node) {
+        node.modalState = {
+          presented: Boolean(op.presented),
+          animation: op.animation,
+          presentation: op.presentation,
+        };
+        node.lastChangeSeq = seq;
+        node.lastChangeBatch = batch;
+      }
+      break;
+    }
+    case "placeholder": {
+      const node = mirror.nodes.get(op.id);
+      if (node) {
+        node.placeholder = { control: op.control, reason: op.reason };
+        node.lastChangeSeq = seq;
+        node.lastChangeBatch = batch;
+      }
+      break;
+    }
+  }
+}
+
+function applyEventToMirror(mirror, ev) {
+  if (ev.kind === "checkpoint") {
+    return cloneMirrorFromCheckpoint(ev.state);
+  }
+  if (ev.kind === "gap") {
+    mirror.corrupted = true;
+    mirror.activeGap = {
+      reason: ev.reason,
+      lost: ev.lost,
+      seq: ev.seq,
+      tUs: ev.tUs,
+    };
+    return mirror;
+  }
+  if (ev.epoch > mirror.epoch) {
+    mirror = makeEmptyMirror(mirror.root, ev.epoch, mirror.viewport);
+  }
+  if (mirror.corrupted) {
+    return mirror;
+  }
+
+  if (ev.kind === "commit") {
+    for (const op of ev.ops) {
+      applyOpToMirror(mirror, op, ev.seq, ev.batch);
+    }
+    if (!mirror.unappliedBatches.includes(ev.batch) && !mirror.appliedBatches.includes(ev.batch)) {
+      mirror.unappliedBatches.push(ev.batch);
+    }
+  } else if (ev.kind === "applied") {
+    for (const b of ev.batches) {
+      mirror.unappliedBatches = mirror.unappliedBatches.filter((u) => u !== b);
+      if (!mirror.appliedBatches.includes(b)) {
+        mirror.appliedBatches.push(b);
+      }
+    }
+  } else if (ev.kind === "scroll") {
+    const node = mirror.nodes.get(ev.id);
+    if (node) {
+      node.scrollOffset = [ev.x, ev.y];
+      node.lastChangeSeq = ev.seq;
+    }
+  } else if (ev.kind === "viewport") {
+    mirror.viewport = { w: ev.w, h: ev.h, inset: [...ev.inset] };
+    const rootNode = mirror.nodes.get(mirror.root);
+    if (rootNode) {
+      rootNode.frame = [0, 0, ev.w, ev.h];
+      rootNode.lastChangeSeq = ev.seq;
+    }
+  }
+  return mirror;
+}
+
+class ReplayEngine {
+  constructor(trace, byteLength = null, limits = DEFAULT_IMPORT_LIMITS) {
+    this.validation = validateTrace(trace, byteLength, limits);
+    this.trace = trace;
+    this.events = trace.events;
+    this.startUs = trace.timeRange?.startUs ?? (this.events[0]?.tUs ?? 0);
+    this.endUs = trace.timeRange?.endUs ?? (this.events[this.events.length - 1]?.tUs ?? this.startUs);
+    this.durationUs = Math.max(1, this.endUs - this.startUs);
+
+    this.markDict = new Map();
+    for (const entry of trace.markDictionary || []) {
+      this.markDict.set(`${entry.namespace}:${entry.code}`, entry);
+    }
+
+    this._buildIndices();
+  }
+
+  _buildIndices() {
+    this.checkpoints = [];
+    this.bookmarks = [];
+    this.commitIndices = [];
+    this.gapRanges = [];
+    this.batchStatus = new Map();
+    this.requestThreads = new Map();
+    // Lifecycle history keyed strictly by (surface, epoch, id, createdSeq)
+    // so culled + remounted nodes with the same NodeId never mix history.
+    this.lifecycleHistory = new Map();
+
+    const activeCreatedSeq = new Map();
+    let activeGapStart = null;
+    let currentEpoch = this.events[0]?.epoch ?? 1;
+
+    for (let i = 0; i < this.events.length; i += 1) {
+      const ev = this.events[i];
+      if (ev.epoch > currentEpoch) {
+        if (activeGapStart) {
+          this.gapRanges.push({
+            ...activeGapStart,
+            endIdx: i - 1,
+            endUs: this.events[i - 1].tUs,
+            nextRecoveryIdx: i,
+          });
+          activeGapStart = null;
+        }
+        currentEpoch = ev.epoch;
+        activeCreatedSeq.clear();
+      }
+
+      if (ev.kind === "checkpoint") {
+        this.checkpoints.push({ idx: i, seq: ev.seq, tUs: ev.tUs, epoch: ev.epoch });
+        // Sync active createdSeq map from checkpoint
+        activeCreatedSeq.clear();
+        for (const [k, n] of Object.entries(ev.state?.nodes || {})) {
+          activeCreatedSeq.set(Number(k), n.createdSeq ?? 0);
+        }
+      } else if (ev.kind === "commit") {
+        this.commitIndices.push(i);
+        this.batchStatus.set(ev.batch, {
+          batch: ev.batch,
+          commitIdx: i,
+          commitSeq: ev.seq,
+          commitUs: ev.tUs,
+          appliedIdx: null,
+          appliedSeq: null,
+          appliedUs: null,
+        });
+
+        for (const op of ev.ops) {
+          const targetId = op.id ?? op.child;
+          if (op.op === "create") {
+            activeCreatedSeq.set(op.id, ev.seq);
+            const key = lifecycleKey(ev.surface, ev.epoch, op.id, ev.seq);
+            this.lifecycleHistory.set(key, {
+              key,
+              surface: ev.surface,
+              epoch: ev.epoch,
+              id: op.id,
+              createdSeq: ev.seq,
+              gen: op.gen ?? 0,
+              kind: op.kind,
+              events: [{ type: "create", idx: i, seq: ev.seq, tUs: ev.tUs, batch: ev.batch }],
+            });
+          } else if (targetId != null) {
+            const cseq = activeCreatedSeq.get(targetId) ?? 0;
+            const key = lifecycleKey(ev.surface, ev.epoch, targetId, cseq);
+            let hist = this.lifecycleHistory.get(key);
+            if (!hist) {
+              hist = {
+                key,
+                surface: ev.surface,
+                epoch: ev.epoch,
+                id: targetId,
+                createdSeq: cseq,
+                gen: 0,
+                kind: targetId === this.trace.root ? "root" : "view",
+                events: [],
+              };
+              this.lifecycleHistory.set(key, hist);
+            }
+            const type =
+              op.op === "remove" ? "remove" : op.op === "delete" ? "delete" : "modify";
+            const last = hist.events[hist.events.length - 1];
+            if (!last || last.idx !== i || last.type !== type) {
+              hist.events.push({ type, op: op.op, idx: i, seq: ev.seq, tUs: ev.tUs, batch: ev.batch });
+            }
+            if (op.op === "delete") {
+              activeCreatedSeq.delete(targetId);
+            }
+          }
+        }
+      } else if (ev.kind === "applied") {
+        for (const b of ev.batches) {
+          const info = this.batchStatus.get(b);
+          if (info && info.appliedIdx == null) {
+            info.appliedIdx = i;
+            info.appliedSeq = ev.seq;
+            info.appliedUs = ev.tUs;
+          }
+        }
+      } else if (ev.kind === "mark") {
+        if (ev.code === "bookmark") {
+          this.bookmarks.push({ idx: i, seq: ev.seq, tUs: ev.tUs, request: ev.request ?? null });
+        }
+        if (ev.request != null) {
+          if (!this.requestThreads.has(ev.request)) {
+            this.requestThreads.set(ev.request, []);
+          }
+          this.requestThreads.get(ev.request).push({
+            idx: i,
+            seq: ev.seq,
+            tUs: ev.tUs,
+            namespace: ev.namespace,
+            code: ev.code,
+          });
+        }
+      } else if (ev.kind === "gap" && !activeGapStart) {
+        activeGapStart = {
+          startIdx: i,
+          startUs: ev.tUs,
+          seq: ev.seq,
+          reason: ev.reason,
+          lost: ev.lost,
+        };
+      }
+    }
+
+    if (activeGapStart) {
+      const last = this.events[this.events.length - 1];
+      this.gapRanges.push({
+        ...activeGapStart,
+        endIdx: this.events.length - 1,
+        endUs: last ? last.tUs : activeGapStart.startUs,
+        nextRecoveryIdx: null,
+      });
+    }
+  }
+
+  defaultStartIndex() {
+    if (this.bookmarks.length > 0) {
+      return this.bookmarks[0].idx;
+    }
+    return this.events.length > 0 ? 0 : -1;
+  }
+
+  indexAtTime(targetUs) {
+    if (this.events.length === 0) return -1;
+    let lo = 0;
+    let hi = this.events.length - 1;
+    let best = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.events[mid].tUs <= targetUs) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return best;
+  }
+
+  // Binary search for the latest checkpoint at or before targetIdx in the same epoch.
+  _nearestCheckpoint(targetIdx) {
+    if (this.checkpoints.length === 0) return null;
+    const targetEpoch = this.events[targetIdx].epoch;
+    let lo = 0;
+    let hi = this.checkpoints.length - 1;
+    let best = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.checkpoints[mid].idx <= targetIdx) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    while (best >= 0 && this.checkpoints[best].epoch !== targetEpoch) {
+      best -= 1;
+    }
+    return best >= 0 ? this.checkpoints[best] : null;
+  }
+
+  stateAtIndex(targetIdx) {
+    if (this.events.length === 0 || targetIdx < 0) {
+      const empty = makeEmptyMirror(this.trace.root, 1, this.trace.viewport);
+      return {
+        index: -1,
+        seq: 0,
+        tUs: this.startUs,
+        surface: this.trace.surfaceId,
+        epoch: 1,
+        mirror: empty,
+        activeTap: null,
+        activeMarks: [],
+        recentEvent: null,
+        evidence: { committed: false, applied: false, unappliedCount: 0, displayStatus: "unknown" },
+      };
+    }
+
+    const clampedIdx = Math.max(0, Math.min(targetIdx, this.events.length - 1));
+    const targetEv = this.events[clampedIdx];
+    const cp = this._nearestCheckpoint(clampedIdx);
+
+    let mirror;
+    let startIdx;
+    if (cp) {
+      mirror = cloneMirrorFromCheckpoint(this.events[cp.idx].state);
+      startIdx = cp.idx + 1;
+    } else {
+      mirror = makeEmptyMirror(this.trace.root, targetEv.epoch, this.trace.viewport);
+      startIdx = 0;
+    }
+
+    for (let i = startIdx; i <= clampedIdx; i += 1) {
+      mirror = applyEventToMirror(mirror, this.events[i]);
+    }
+
+    // Recent tap within 450 ms window for ripple animation
+    let activeTap = null;
+    for (let i = clampedIdx; i >= 0; i -= 1) {
+      const e = this.events[i];
+      if (targetEv.tUs - e.tUs > 450_000) break;
+      if (e.kind === "tap") {
+        activeTap = {
+          x: e.x,
+          y: e.y,
+          target: e.target ?? null,
+          masked: Boolean(e.masked),
+          ageUs: targetEv.tUs - e.tUs,
+          seq: e.seq,
+        };
+        break;
+      }
+    }
+
+    // All marks up to targetIdx
+    const activeMarks = [];
+    for (let i = 0; i <= clampedIdx; i += 1) {
+      const e = this.events[i];
+      if (e.kind === "mark") {
+        const dictEntry = this.markDict.get(`${e.namespace}:${e.code}`);
+        activeMarks.push({
+          idx: i,
+          seq: e.seq,
+          tUs: e.tUs,
+          namespace: e.namespace,
+          code: e.code,
+          request: e.request ?? null,
+          label: dictEntry?.label ?? `${e.namespace}.${e.code}`,
+        });
+      }
+    }
+
+    const committed = mirror.appliedBatches.length > 0 || mirror.unappliedBatches.length > 0;
+    const allApplied = committed && mirror.unappliedBatches.length === 0;
+
+    return {
+      index: clampedIdx,
+      seq: targetEv.seq,
+      tUs: targetEv.tUs,
+      surface: targetEv.surface,
+      epoch: targetEv.epoch,
+      mirror,
+      activeTap,
+      activeMarks,
+      recentEvent: targetEv,
+      evidence: {
+        committed,
+        applied: allApplied,
+        unappliedCount: mirror.unappliedBatches.length,
+        unappliedBatches: [...mirror.unappliedBatches],
+        appliedCount: mirror.appliedBatches.length,
+        // Never claim on-screen pixels were composited.
+        displayStatus: "unknown",
+      },
+    };
+  }
+
+  stateAtTime(targetUs) {
+    return this.stateAtIndex(this.indexAtTime(targetUs));
+  }
+
+  // Forward-only full playback from index 0 to targetIdx (used as ground truth in A06 seek verification).
+  forwardStateAtIndex(targetIdx) {
+    const clampedIdx = Math.max(0, Math.min(targetIdx, this.events.length - 1));
+    let mirror = makeEmptyMirror(this.trace.root, this.events[0]?.epoch ?? 1, this.trace.viewport);
+    for (let i = 0; i <= clampedIdx; i += 1) {
+      mirror = applyEventToMirror(mirror, this.events[i]);
+    }
+    return mirror;
+  }
+
+  getNodeLifecycleHistory(surface, epoch, node) {
+    if (!node) return null;
+    const key = lifecycleKey(surface, epoch, node.id, node.createdSeq);
+    return this.lifecycleHistory.get(key) ?? null;
+  }
+}
+
+function intersectRect(a, b) {
+  if (!a || !b) return null;
+  const x1 = Math.max(a[0], b[0]);
+  const y1 = Math.max(a[1], b[1]);
+  const x2 = Math.min(a[0] + a[2], b[0] + b[2]);
+  const y2 = Math.min(a[1] + a[3], b[1] + b[3]);
+  if (x2 <= x1 || y2 <= y1) return null;
+  return [x1, y1, x2 - x1, y2 - y1];
+}
+
+// Computes screen coordinates, ancestor clip intersection, and visibility status for every mounted node.
+function computeLayout(snapshot) {
+  const { mirror } = snapshot;
+  const vp = mirror.viewport;
+  const [insTop, insRight, insBottom, insLeft] = vp.inset || [0, 0, 0, 0];
+  const screenRect = [0, 0, vp.w, vp.h];
+  const visibleSafeViewport = [
+    insLeft,
+    0,
+    Math.max(0, vp.w - insLeft - insRight),
+    Math.max(0, vp.h - insBottom),
+  ];
+
+  const items = [];
+  const byId = new Map();
+
+  function walk(nodeId, originX, originY, parentClip, depth) {
+    if (depth > 128) return;
+    const node = mirror.nodes.get(nodeId);
+    if (!node) return;
+
+    const [fx, fy, fw, fh] = node.frame;
+    const sx = originX + fx;
+    const sy = originY + fy;
+    const rect = [sx, sy, fw, fh];
+
+    const clippedRect = intersectRect(rect, parentClip);
+    const inSafeVp = intersectRect(clippedRect || rect, visibleSafeViewport);
+
+    let visibility = "visible";
+    if (node.style.hidden || node.style.opacity <= 0) {
+      visibility = "hidden";
+    } else if (!clippedRect) {
+      visibility = "clipped_by_ancestor";
+    } else if (insBottom > 120 && sy + fh > vp.h - insBottom && !inSafeVp) {
+      visibility = "occluded_by_keyboard";
+    } else if (!inSafeVp) {
+      visibility = "outside_viewport";
+    }
+
+    const layoutEntry = {
+      id: node.id,
+      node,
+      depth,
+      rect,
+      parentClip,
+      clippedRect,
+      visibility,
+      isKeyboardOccluded: insBottom > 120 && sy + fh > vp.h - insBottom && node.kind !== "root" && node.id !== 10,
+    };
+    items.push(layoutEntry);
+    byId.set(node.id, layoutEntry);
+
+    const clipsChildren = node.style.overflowHidden || node.kind === "scroll";
+    const childClip = clipsChildren ? intersectRect(rect, parentClip) : parentClip;
+    const [scrollX, scrollY] = node.scrollOffset || [0, 0];
+    const nextOriginX = sx - scrollX;
+    const nextOriginY = sy - scrollY;
+
+    for (const childId of node.children) {
+      walk(childId, nextOriginX, nextOriginY, childClip, depth + 1);
+    }
+  }
+
+  walk(mirror.root, 0, 0, screenRect, 0);
+
+  return {
+    items,
+    byId,
+    viewport: vp,
+    keyboardInsetBottom: insBottom,
+    safeTop: insTop,
+  };
+}
+
+function formatSec(tUs, startUs = 0) {
+  const sec = Math.max(0, (tUs - startUs) / 1_000_000);
+  return `${sec.toFixed(2)} s`;
+}
+
+// Generates a privacy-safe diagnostic summary (zero sensitive text; only timestamps,
+// event categories, anonymous node IDs, visibility, and evidence coverage).
+function buildDiagnosticSummary(engine, snapshot, selectedNodeId = null) {
+  const { trace } = engine;
+  const startUs = engine.startUs;
+  const nowStr = formatSec(snapshot.tUs, startUs);
+  const parts = [];
+  parts.push(`NSH Replay v${trace.version} | ${trace.platform} | t=${nowStr}`);
+
+  if (snapshot.mirror.corrupted && snapshot.mirror.activeGap) {
+    const g = snapshot.mirror.activeGap;
+    parts.push(
+      `证据缺失 (${g.reason}, lost=${g.lost} ops, seq=${g.seq})，缺口后画面无法推断。`
+    );
+  } else {
+    const layout = computeLayout(snapshot);
+    const marks = snapshot.activeMarks;
+    const latestMark = marks[marks.length - 1];
+    if (latestMark) {
+      const reqStr = latestMark.request != null ? ` [req #${latestMark.request}]` : "";
+      parts.push(
+        `${formatSec(latestMark.tUs, startUs)} 业务标记 ${latestMark.namespace}.${latestMark.code}${reqStr}`
+      );
+    }
+
+    const focusId = selectedNodeId ?? findMostRelevantNodeId(layout);
+    if (focusId != null && layout.byId.has(focusId)) {
+      const entry = layout.byId.get(focusId);
+      const n = entry.node;
+      const visLabel =
+        entry.visibility === "clipped_by_ancestor"
+          ? "位于父容器裁剪/视口外"
+          : entry.visibility === "occluded_by_keyboard"
+            ? "被底部键盘遮挡"
+            : entry.visibility === "outside_viewport"
+              ? "位于视口外"
+              : "位于可视区域内";
+      const batchStr = n.lastChangeBatch != null ? `批次 #${n.lastChangeBatch}` : "初始挂载";
+      parts.push(
+        `匿名节点 #${n.id} (${n.kind}, gen=${n.gen}, ${batchStr}) 坐标 (${Math.round(entry.rect[0])}, ${Math.round(entry.rect[1])}, ${Math.round(entry.rect[2])}×${Math.round(entry.rect[3])} pt) ${visLabel}`
+      );
+    }
+
+    if (layout.keyboardInsetBottom > 120) {
+      parts.push(`系统键盘占位 inset.bottom=${Math.round(layout.keyboardInsetBottom)} pt`);
+    }
+
+    const evState = snapshot.evidence;
+    const appliedText =
+      evState.unappliedCount > 0
+        ? `平台尚未确认批次 ${evState.unappliedBatches.map((b) => `#${b}`).join(", ")}`
+        : "平台已应用";
+    parts.push(`证据三态: 引擎已提交 · ${appliedText} · 实际显示未知`);
+  }
+
+  parts.push(`完整性: ${trace.integrity.status} (gaps=${trace.integrity.gapCount})`);
+  return parts.join(" | ");
+}
+
+function findMostRelevantNodeId(layout) {
+  // Prefer an offscreen/clipped non-root view (most likely diagnostic target), else latest changed node.
+  const offscreen = layout.items.find(
+    (it) =>
+      it.id !== 1 &&
+      (it.visibility === "clipped_by_ancestor" || it.visibility === "occluded_by_keyboard")
+  );
+  if (offscreen) return offscreen.id;
+  let best = null;
+  for (const it of layout.items) {
+    if (it.id === 1) continue;
+    if (!best || it.node.lastChangeSeq > best.node.lastChangeSeq) {
+      best = it;
+    }
+  }
+  return best?.id ?? null;
+}
+
+
+function el(tag, className = "", text = null) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = String(text);
+  return node;
+}
+
+function clear(node) {
+  while (node.firstChild) node.removeChild(node.firstChild);
+}
+
+function cssColorFromHex8(hex) {
+  if (!hex || typeof hex !== "string") return "transparent";
+  if (hex.length === 9 && hex.startsWith("#")) {
+    const r = parseInt(hex.slice(1, 3), 16);
+    const g = parseInt(hex.slice(3, 5), 16);
+    const b = parseInt(hex.slice(5, 7), 16);
+    const a = parseInt(hex.slice(7, 9), 16) / 255;
+    return `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
+  }
+  return hex;
+}
+
+class ReplayApp {
+  constructor() {
+    this.sessions = new Map();
+    this.activeSessionKey = null;
+    this.engine = null;
+    this.currentIdx = 0;
+    this.selectedNodeId = null;
+    this.zoom = 0.72;
+    this.showWireframe = false;
+    this.showClipBoxes = false;
+    this.showOffscreenGhosts = false;
+    this.skipInactive = true;
+    this.speed = 1;
+    this.playing = false;
+    this.rafId = null;
+    this.lastFrameTs = 0;
+    this.playClockUs = 0;
+
+    this.dom = {
+      root: document.documentElement,
+      sessionSelect: document.getElementById("session-select"),
+      fileInput: document.getElementById("file-input"),
+      btnImport: document.getElementById("btn-import"),
+      btnClear: document.getElementById("btn-clear"),
+      btnCopySummary: document.getElementById("btn-copy-summary"),
+      btnTheme: document.getElementById("btn-theme"),
+      metaStrip: document.getElementById("meta-strip"),
+      errorBanner: document.getElementById("error-banner"),
+      stageViewport: document.getElementById("stage-viewport"),
+      deviceWrap: document.getElementById("device-wrap"),
+      offscreenCallout: document.getElementById("offscreen-callout"),
+      stageEvidencePill: document.getElementById("stage-evidence-pill"),
+      btnZoomOut: document.getElementById("btn-zoom-out"),
+      btnZoomReset: document.getElementById("btn-zoom-reset"),
+      btnZoomIn: document.getElementById("btn-zoom-in"),
+      btnWireframe: document.getElementById("btn-wireframe"),
+      btnClipBoxes: document.getElementById("btn-clip-boxes"),
+      btnOffscreenGhosts: document.getElementById("btn-offscreen-ghosts"),
+      inspectorScroll: document.getElementById("inspector-scroll"),
+      btnPlay: document.getElementById("btn-play"),
+      btnSpeed05: document.getElementById("btn-speed-05"),
+      btnSpeed1: document.getElementById("btn-speed-1"),
+      btnSpeed2: document.getElementById("btn-speed-2"),
+      btnSkipInactive: document.getElementById("btn-skip-inactive"),
+      btnPrevBatch: document.getElementById("btn-prev-batch"),
+      btnNextBatch: document.getElementById("btn-next-batch"),
+      btnBookmarkJump: document.getElementById("btn-bookmark-jump"),
+      timeReadout: document.getElementById("time-readout"),
+      timeSub: document.getElementById("time-sub"),
+      trackInteraction: document.getElementById("track-interaction"),
+      trackCommit: document.getElementById("track-commit"),
+      trackMark: document.getElementById("track-mark"),
+      tracksWrap: document.getElementById("tracks-wrap"),
+      playheadLine: document.getElementById("playhead-line"),
+      toast: document.getElementById("toast-msg"),
+    };
+
+    this._bindEvents();
+    this._loadEmbeddedDemos();
+  }
+
+  _showToast(message) {
+    this.dom.toast.textContent = message;
+    this.dom.toast.classList.add("is-visible");
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => {
+      this.dom.toast.classList.remove("is-visible");
+    }, 2200);
+  }
+
+  _showError(message) {
+    if (!message) {
+      this.dom.errorBanner.classList.remove("is-visible");
+      this.dom.errorBanner.textContent = "";
+      return;
+    }
+    this.dom.errorBanner.textContent = message;
+    this.dom.errorBanner.classList.add("is-visible");
+  }
+
+  _bindEvents() {
+    this.dom.btnTheme.addEventListener("click", () => {
+      const next = this.dom.root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      this.dom.root.setAttribute("data-theme", next);
+      this.dom.btnTheme.textContent = next === "dark" ? "浅色模式" : "深色模式";
+    });
+
+    this.dom.btnImport.addEventListener("click", () => this.dom.fileInput.click());
+    this.dom.fileInput.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        const key = `local:${file.name}`;
+        this.loadTraceObject(key, file.name, parsed, file.size);
+        this._showToast(`已导入 ${file.name}`);
+      } catch (err) {
+        this._showError(`导入被拒绝：${err?.message || String(err)}`);
+      } finally {
+        this.dom.fileInput.value = "";
+      }
+    });
+
+    this.dom.sessionSelect.addEventListener("change", () => {
+      const key = this.dom.sessionSelect.value;
+      if (this.sessions.has(key)) {
+        this._activateSession(key);
+      }
+    });
+
+    this.dom.btnClear.addEventListener("click", () => {
+      this.stopPlayback();
+      this.engine = null;
+      this.activeSessionKey = null;
+      this.selectedNodeId = null;
+      this._showError("");
+      this._renderAll();
+      this._showToast("已清空当前会话视图");
+    });
+
+    this.dom.btnCopySummary.addEventListener("click", async () => {
+      if (!this.engine) return;
+      const snap = this.engine.stateAtIndex(this.currentIdx);
+      const summary = buildDiagnosticSummary(this.engine, snap, this.selectedNodeId);
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(summary);
+        }
+      } catch {
+        // Fallback when clipboard permissions are unavailable in headless browsers
+      }
+      this.dom.btnCopySummary.dataset.lastSummary = summary;
+      this._showToast("已复制脱敏排查摘要");
+    });
+
+    this.dom.btnZoomOut.addEventListener("click", () => {
+      this.zoom = Math.max(0.4, Number((this.zoom - 0.1).toFixed(2)));
+      this._renderCanvas();
+    });
+    this.dom.btnZoomIn.addEventListener("click", () => {
+      this.zoom = Math.min(1.4, Number((this.zoom + 0.1).toFixed(2)));
+      this._renderCanvas();
+    });
+    this.dom.btnZoomReset.addEventListener("click", () => {
+      this.zoom = 0.72;
+      this._renderCanvas();
+    });
+    this.dom.btnWireframe.addEventListener("click", () => {
+      this.showWireframe = !this.showWireframe;
+      this.dom.btnWireframe.classList.toggle("btn-active", this.showWireframe);
+      this._renderCanvas();
+    });
+    this.dom.btnClipBoxes.addEventListener("click", () => {
+      this.showClipBoxes = !this.showClipBoxes;
+      this.dom.btnClipBoxes.classList.toggle("btn-active", this.showClipBoxes);
+      this._renderCanvas();
+    });
+    this.dom.btnOffscreenGhosts.addEventListener("click", () => {
+      this.showOffscreenGhosts = !this.showOffscreenGhosts;
+      this.dom.btnOffscreenGhosts.classList.toggle("btn-active", this.showOffscreenGhosts);
+      this._renderCanvas();
+    });
+
+    this.dom.btnPlay.addEventListener("click", () => {
+      if (!this.engine) return;
+      if (this.playing) this.stopPlayback();
+      else this.startPlayback();
+    });
+
+    const speedButtons = [
+      [this.dom.btnSpeed05, 0.5],
+      [this.dom.btnSpeed1, 1],
+      [this.dom.btnSpeed2, 2],
+    ];
+    for (const [btn, spd] of speedButtons) {
+      btn.addEventListener("click", () => {
+        this.speed = spd;
+        for (const [b, s] of speedButtons) b.classList.toggle("btn-active", s === spd);
+      });
+    }
+
+    this.dom.btnSkipInactive.addEventListener("click", () => {
+      this.skipInactive = !this.skipInactive;
+      this.dom.btnSkipInactive.classList.toggle("btn-active", this.skipInactive);
+    });
+
+    this.dom.btnPrevBatch.addEventListener("click", () => this.stepBatch(-1));
+    this.dom.btnNextBatch.addEventListener("click", () => this.stepBatch(1));
+    this.dom.btnBookmarkJump.addEventListener("click", () => this.jumpNextBookmark());
+
+    // Drag / click scrubbing on any of the three timeline tracks
+    const lanes = [
+      this.dom.trackInteraction,
+      this.dom.trackCommit,
+      this.dom.trackMark,
+    ];
+    let scrubbing = false;
+    const scrubFromClientX = (lane, clientX) => {
+      if (!this.engine) return;
+      const rect = lane.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+      const targetUs = this.engine.startUs + ratio * this.engine.durationUs;
+      const idx = this.engine.indexAtTime(targetUs);
+      this.seekToIndex(idx);
+    };
+    for (const lane of lanes) {
+      lane.addEventListener("pointerdown", (e) => {
+        if (e.target.classList.contains("track-dot")) return;
+        this.stopPlayback();
+        scrubbing = true;
+        scrubFromClientX(lane, e.clientX);
+      });
+    }
+    window.addEventListener("pointermove", (e) => {
+      if (!scrubbing) return;
+      scrubFromClientX(this.dom.trackCommit, e.clientX);
+    });
+    window.addEventListener("pointerup", () => {
+      scrubbing = false;
+    });
+  }
+
+  _loadEmbeddedDemos() {
+    const embedded = window.__NSH_REPLAY_DEMOS__ || [];
+    for (const item of embedded) {
+      try {
+        const engine = new ReplayEngine(item.trace);
+        this.sessions.set(item.key, { label: item.label, engine });
+      } catch (err) {
+        this._showError(`内置样例解析失败: ${err?.message || String(err)}`);
+      }
+    }
+    this._refreshSessionSelect();
+    if (embedded.length > 0 && this.sessions.has(embedded[0].key)) {
+      this._activateSession(embedded[0].key);
+    } else {
+      this._renderAll();
+    }
+  }
+
+  loadTraceObject(key, label, trace, byteLength = null) {
+    this._showError("");
+    const engine = new ReplayEngine(trace, byteLength);
+    this.sessions.set(key, { label, engine });
+    this._refreshSessionSelect();
+    this._activateSession(key);
+  }
+
+  _refreshSessionSelect() {
+    clear(this.dom.sessionSelect);
+    for (const [key, entry] of this.sessions.entries()) {
+      const opt = el("option", "", entry.label);
+      opt.value = key;
+      if (key === this.activeSessionKey) opt.selected = true;
+      this.dom.sessionSelect.appendChild(opt);
+    }
+  }
+
+  _activateSession(key) {
+    this.stopPlayback();
+    this._showError("");
+    const entry = this.sessions.get(key);
+    if (!entry) return;
+    this.activeSessionKey = key;
+    this.engine = entry.engine;
+    this.dom.sessionSelect.value = key;
+    this.currentIdx = Math.max(0, this.engine.defaultStartIndex());
+    this.playClockUs = this.engine.events[this.currentIdx]?.tUs ?? this.engine.startUs;
+
+    // Pre-select the most diagnostically relevant node at the initial bookmark (e.g. offscreen card)
+    const snap = this.engine.stateAtIndex(this.currentIdx);
+    const layout = computeLayout(snap);
+    const offscreen = layout.items.find(
+      (it) => it.id !== 1 && (it.visibility === "clipped_by_ancestor" || it.visibility === "occluded_by_keyboard")
+    );
+    this.selectedNodeId = offscreen ? offscreen.id : (layout.items[1]?.id ?? null);
+
+    this._renderTimelineTracks();
+    this._renderAll();
+  }
+
+  seekToIndex(idx) {
+    if (!this.engine || this.engine.events.length === 0) return;
+    this.currentIdx = Math.max(0, Math.min(idx, this.engine.events.length - 1));
+    this.playClockUs = this.engine.events[this.currentIdx].tUs;
+    this._renderAll();
+  }
+
+  stepBatch(delta) {
+    if (!this.engine) return;
+    this.stopPlayback();
+    const commits = this.engine.commitIndices;
+    if (commits.length === 0) {
+      this.seekToIndex(this.currentIdx + delta);
+      return;
+    }
+    if (delta > 0) {
+      const next = commits.find((i) => i > this.currentIdx);
+      this.seekToIndex(next != null ? next : this.engine.events.length - 1);
+    } else {
+      let prev = 0;
+      for (const i of commits) {
+        if (i < this.currentIdx) prev = i;
+        else break;
+      }
+      this.seekToIndex(prev);
+    }
+  }
+
+  jumpNextBookmark() {
+    if (!this.engine || this.engine.bookmarks.length === 0) {
+      this._showToast("当前会话无问题标记");
+      return;
+    }
+    this.stopPlayback();
+    const next =
+      this.engine.bookmarks.find((b) => b.idx > this.currentIdx) || this.engine.bookmarks[0];
+    this.seekToIndex(next.idx);
+    this._showToast(`已定位至问题标记 (${formatSec(next.tUs, this.engine.startUs)})`);
+  }
+
+  startPlayback() {
+    if (!this.engine || this.engine.events.length === 0) return;
+    if (this.currentIdx >= this.engine.events.length - 1) {
+      this.currentIdx = 0;
+      this.playClockUs = this.engine.startUs;
+    }
+    this.playing = true;
+    this.lastFrameTs = performance.now();
+    this.dom.btnPlay.textContent = "暂停";
+    this.dom.btnPlay.classList.add("btn-active");
+
+    const tick = (now) => {
+      if (!this.playing || !this.engine) return;
+      const dtMs = Math.min(100, now - this.lastFrameTs);
+      this.lastFrameTs = now;
+      this.playClockUs += dtMs * 1000 * this.speed;
+
+      // Skip long inactive pauses (> 650 ms between adjacent events) when Skip Inactive is enabled
+      if (this.skipInactive) {
+        const nextEv = this.engine.events[this.currentIdx + 1];
+        if (nextEv && nextEv.tUs - this.playClockUs > 650_000) {
+          this.playClockUs = nextEv.tUs - 120_000;
+        }
+      }
+
+      const nextIdx = this.engine.indexAtTime(this.playClockUs);
+      if (nextIdx !== this.currentIdx) {
+        this.currentIdx = nextIdx;
+        this._renderAll();
+      } else {
+        this._updatePlayhead();
+      }
+
+      if (this.currentIdx >= this.engine.events.length - 1) {
+        this.stopPlayback();
+        return;
+      }
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  stopPlayback() {
+    this.playing = false;
+    if (this.rafId != null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.dom.btnPlay.textContent = "播放";
+    this.dom.btnPlay.classList.remove("btn-active");
+  }
+
+  _renderAll() {
+    this._renderMetaStrip();
+    this._renderCanvas();
+    this._renderInspector();
+    this._updatePlayhead();
+  }
+
+  _renderMetaStrip() {
+    clear(this.dom.metaStrip);
+    if (!this.engine) {
+      this.dom.metaStrip.appendChild(el("span", "pill", "未加载会话"));
+      return;
+    }
+    const t = this.engine.trace;
+    this.dom.metaStrip.appendChild(el("span", "pill", t.appVersion));
+    this.dom.metaStrip.appendChild(el("span", "pill", t.platform));
+    this.dom.metaStrip.appendChild(
+      el("span", "pill pill-mono", formatSec(this.engine.endUs, this.engine.startUs))
+    );
+    this.dom.metaStrip.appendChild(el("span", "pill pill-mono", `v${t.version}`));
+
+    const status = t.integrity.status;
+    const integrityPill = el(
+      "span",
+      `pill ${status === "complete" ? "pill-green" : "pill-amber"}`,
+      status === "complete"
+        ? "完整会话"
+        : `含证据缺口 (${t.integrity.gapCount})`
+    );
+    this.dom.metaStrip.appendChild(integrityPill);
+  }
+
+  _renderCanvas() {
+    clear(this.dom.deviceWrap);
+    this.dom.offscreenCallout.style.display = "none";
+
+    if (!this.engine) {
+      const empty = el("div", "empty-state", "请选择内置 Demo 或导入本地脱敏 .nshrec.json 文件。");
+      this.dom.deviceWrap.appendChild(empty);
+      this.dom.stageEvidencePill.textContent = "未加载";
+      return;
+    }
+
+    const snap = this.engine.stateAtIndex(this.currentIdx);
+    const layout = computeLayout(snap);
+    const vp = layout.viewport;
+
+    // Update top-right evidence summary pill on stage toolbar
+    if (snap.mirror.corrupted) {
+      this.dom.stageEvidencePill.className = "pill pill-red";
+      this.dom.stageEvidencePill.textContent = "证据缺失 · 停止推断";
+    } else if (snap.evidence.unappliedCount > 0) {
+      this.dom.stageEvidencePill.className = "pill pill-amber";
+      this.dom.stageEvidencePill.textContent = `引擎已提交 · ${snap.evidence.unappliedCount} 批未确认应用 · 显示未知`;
+    } else {
+      this.dom.stageEvidencePill.className = "pill pill-green";
+      this.dom.stageEvidencePill.textContent = "引擎已提交 · 平台已应用 · 显示未知";
+    }
+
+    this.dom.btnZoomReset.textContent = `${Math.round(this.zoom * 100)}%`;
+
+    const screen = el("div", "device-screen");
+    screen.style.width = `${vp.w}px`;
+    screen.style.height = `${vp.h}px`;
+
+    // Determine draw order using treeOrder if available, fallback to DFS order
+    const orderIndex = new Map();
+    (snap.mirror.treeOrder || []).forEach((id, i) => orderIndex.set(id, i));
+
+    const sortedItems = [...layout.items].sort((a, b) => {
+      if (a.depth !== b.depth) return a.depth - b.depth;
+      const oa = orderIndex.has(a.id) ? orderIndex.get(a.id) : 99999;
+      const ob = orderIndex.has(b.id) ? orderIndex.get(b.id) : 99999;
+      return oa - ob;
+    });
+
+    let offscreenNodes = [];
+
+    for (const item of sortedItems) {
+      const n = item.node;
+      if (n.kind === "root") continue;
+
+      const isBelowClip =
+        item.parentClip != null &&
+        item.rect[1] + item.rect[3] > item.parentClip[1] + item.parentClip[3] + 1;
+      const isOffscreen =
+        item.visibility === "clipped_by_ancestor" ||
+        item.visibility === "occluded_by_keyboard" ||
+        item.visibility === "outside_viewport";
+      if (isOffscreen && n.kind === "view" && isBelowClip) {
+        offscreenNodes.push(item);
+      }
+
+      // Strictly respect ancestor clipping for real rendered views (1:1 overflow: hidden fidelity)
+      if (!item.clippedRect) {
+        continue;
+      }
+
+      const box = el("div", "node-box");
+      box.dataset.nodeId = String(n.id);
+      box.style.left = `${item.rect[0]}px`;
+      box.style.top = `${item.rect[1]}px`;
+      box.style.width = `${item.rect[2]}px`;
+      box.style.height = `${item.rect[3]}px`;
+
+      // Compute exact clip-path inset against parentClip so partially scrolled children never bleed
+      // over top headers or bottom input bars.
+      if (item.parentClip) {
+        const cTop = Math.max(0, item.parentClip[1] - item.rect[1]);
+        const cLeft = Math.max(0, item.parentClip[0] - item.rect[0]);
+        const cBottom = Math.max(
+          0,
+          item.rect[1] + item.rect[3] - (item.parentClip[1] + item.parentClip[3])
+        );
+        const cRight = Math.max(
+          0,
+          item.rect[0] + item.rect[2] - (item.parentClip[0] + item.parentClip[2])
+        );
+        if (cTop > 0 || cRight > 0 || cBottom > 0 || cLeft > 0) {
+          box.style.clipPath = `inset(${cTop}px ${cRight}px ${cBottom}px ${cLeft}px)`;
+        }
+      }
+
+      box.style.background = cssColorFromHex8(n.style.bg);
+      box.style.borderRadius = `${n.style.radius}px`;
+      box.style.opacity = String(n.style.opacity);
+      if (n.style.borderWidth > 0 && n.style.borderColor) {
+        box.style.border = `${n.style.borderWidth}px solid ${cssColorFromHex8(n.style.borderColor)}`;
+      }
+      if (this.showWireframe) box.classList.add("show-wireframe");
+      if (this.selectedNodeId === n.id) box.classList.add("is-selected");
+
+      if (n.placeholder) {
+        const ph = el("div", "node-placeholder-badge");
+        ph.appendChild(el("strong", "", `[${n.placeholder.control}]`));
+        ph.appendChild(el("span", "", n.privacy === "mask_subtree" ? "MaskSubtree · 内部已剥离" : "已脱敏占位"));
+        box.appendChild(ph);
+      } else if (n.kind === "input") {
+        const inp = el("div", "node-input-pill");
+        const st = n.inputState || { len: 0, composing: false, secure: false };
+        inp.appendChild(
+          el(
+            "span",
+            "",
+            st.len > 0 ? `[INPUT · ${st.len} chars]` : "[INPUT · empty]"
+          )
+        );
+        if (st.composing) {
+          inp.appendChild(el("span", "pill pill-amber", "IME"));
+        }
+        box.appendChild(inp);
+      } else if (n.text != null) {
+        const txt = el("div", `node-text-inner${n.textMasked ? " is-masked" : ""}`, n.text);
+        box.appendChild(txt);
+      }
+
+      box.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.selectedNodeId = n.id;
+        this._renderCanvas();
+        this._renderInspector();
+      });
+
+      screen.appendChild(box);
+
+      if (this.showClipBoxes && (n.style.overflowHidden || n.kind === "scroll")) {
+        const clipBox = el("div", "clip-overlay-box");
+        clipBox.style.left = `${item.rect[0]}px`;
+        clipBox.style.top = `${item.rect[1]}px`;
+        clipBox.style.width = `${item.rect[2]}px`;
+        clipBox.style.height = `${item.rect[3]}px`;
+        screen.appendChild(clipBox);
+      }
+    }
+
+    // System Keyboard Inset placeholder band (when bottom inset > 120 pt)
+    if (layout.keyboardInsetBottom > 120) {
+      const kb = el("div", "keyboard-inset-band");
+      kb.style.height = `${layout.keyboardInsetBottom}px`;
+      kb.appendChild(el("div", "keyboard-inset-title", "System Keyboard Inset"));
+      kb.appendChild(
+        el(
+          "div",
+          "keyboard-inset-sub",
+          `inset.bottom = ${Math.round(layout.keyboardInsetBottom)} pt · 系统键盘占位`
+        )
+      );
+      screen.appendChild(kb);
+    }
+
+    // Dedicated ghost overlay layer for offscreen/keyboard-occluded containers (only below fold)
+    if (this.showOffscreenGhosts && !snap.mirror.corrupted) {
+      for (const item of offscreenNodes) {
+        const ghost = el("div", "ghost-offscreen-box");
+        ghost.dataset.nodeId = String(item.id);
+        ghost.style.left = `${item.rect[0]}px`;
+        ghost.style.top = `${item.rect[1]}px`;
+        ghost.style.width = `${item.rect[2]}px`;
+        ghost.style.height = `${item.rect[3]}px`;
+        ghost.appendChild(el("span", "", `视口外节点 #${item.id}`));
+        ghost.appendChild(el("span", "pill pill-amber", "被裁剪 / 键盘下"));
+        ghost.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.selectedNodeId = item.id;
+          this._renderCanvas();
+          this._renderInspector();
+        });
+        screen.appendChild(ghost);
+      }
+    }
+
+    // Dedicated selection outline overlay (never occludes child text!)
+    if (this.selectedNodeId != null && !snap.mirror.corrupted) {
+      const sel = layout.byId.get(this.selectedNodeId);
+      if (sel && sel.id !== snap.mirror.root) {
+        const targetRect = sel.clippedRect || (this.showOffscreenGhosts ? sel.rect : null);
+        if (targetRect) {
+          const outline = el("div", "selection-overlay-box");
+          outline.style.left = `${targetRect[0]}px`;
+          outline.style.top = `${targetRect[1]}px`;
+          outline.style.width = `${targetRect[2]}px`;
+          outline.style.height = `${targetRect[3]}px`;
+          outline.style.borderRadius = `${Math.max(4, sel.node.style.radius)}px`;
+          screen.appendChild(outline);
+        }
+      }
+    }
+
+    // Active Tap Ripple
+    if (snap.activeTap && !snap.mirror.corrupted) {
+      const ripple = el("div", `tap-ripple${snap.activeTap.masked ? " is-masked" : ""}`);
+      ripple.style.left = `${snap.activeTap.x}px`;
+      ripple.style.top = `${snap.activeTap.y}px`;
+      screen.appendChild(ripple);
+    }
+
+    // Explicit Evidence Gap Overlay (never show stale canvas as static truth!)
+    if (snap.mirror.corrupted && snap.mirror.activeGap) {
+      const g = snap.mirror.activeGap;
+      const overlay = el("div", "gap-canvas-overlay");
+      overlay.appendChild(el("span", "pill pill-red", `GAP · ${g.reason.toUpperCase()}`));
+      overlay.appendChild(el("div", "gap-canvas-title", "证据缺失区间 · 画面不可推断"));
+      overlay.appendChild(
+        el(
+          "div",
+          "gap-canvas-desc",
+          `在 ${formatSec(g.tUs, this.engine.startUs)} (seq #${g.seq}) 发生 ${g.reason}，丢失约 ${g.lost} 条操作。为防止误判，回放器已停止应用后续增量。`
+        )
+      );
+      const actions = el("div", "ctrl-group");
+      const gapRange = this.engine.gapRanges.find(
+        (r) => this.currentIdx >= r.startIdx && this.currentIdx <= r.endIdx
+      );
+      if (gapRange && gapRange.startIdx > 0) {
+        const backBtn = el("button", "btn btn-primary", "回到缺口前一帧");
+        backBtn.addEventListener("click", () => this.seekToIndex(gapRange.startIdx - 1));
+        actions.appendChild(backBtn);
+      }
+      if (gapRange && gapRange.nextRecoveryIdx != null) {
+        const nextBtn = el("button", "btn", "跳至下一个完整快照");
+        nextBtn.addEventListener("click", () => this.seekToIndex(gapRange.nextRecoveryIdx));
+        actions.appendChild(nextBtn);
+      }
+      overlay.appendChild(actions);
+      screen.appendChild(overlay);
+    }
+
+    screen.appendChild(el("div", "device-clip-mask"));
+    this.dom.deviceWrap.style.transform = `scale(${this.zoom})`;
+    this.dom.deviceWrap.appendChild(screen);
+
+    // Offscreen / keyboard-occluded callout helper
+    if (!snap.mirror.corrupted && offscreenNodes.length > 0) {
+      clear(this.dom.offscreenCallout);
+      const target = offscreenNodes[0];
+      this.dom.offscreenCallout.appendChild(
+        el(
+          "span",
+          "",
+          `发现 ${offscreenNodes.length} 个已提交节点位于视口/裁剪区外（如 #${target.id}）`
+        )
+      );
+      const focusBtn = el("button", "btn", `定位 #${target.id}`);
+      focusBtn.addEventListener("click", () => {
+        this.showOffscreenGhosts = true;
+        this.dom.btnOffscreenGhosts.classList.add("btn-active");
+        this.selectedNodeId = target.id;
+        this._renderCanvas();
+        this._renderInspector();
+      });
+      this.dom.offscreenCallout.appendChild(focusBtn);
+      this.dom.offscreenCallout.style.display = "flex";
+    }
+  }
+
+  _renderInspector() {
+    clear(this.dom.inspectorScroll);
+    if (!this.engine) {
+      this.dom.inspectorScroll.appendChild(el("div", "empty-state", "暂无检查数据"));
+      return;
+    }
+
+    const snap = this.engine.stateAtIndex(this.currentIdx);
+    const layout = computeLayout(snap);
+
+    // 1. Three-State Evidence Section (always visible!)
+    const evSection = el("div");
+    evSection.appendChild(el("h3", "section-title", "三态证据状态"));
+    const grid = el("div", "evidence-grid");
+
+    const c1 = el("div", `evidence-badge ${snap.evidence.committed ? "is-ok" : "is-unknown"}`);
+    c1.appendChild(el("span", "evidence-badge-label", "引擎已提交"));
+    c1.appendChild(
+      el(
+        "span",
+        "evidence-badge-sub",
+        snap.evidence.committed
+          ? `共 ${snap.evidence.appliedCount + snap.evidence.unappliedCount} 批`
+          : "尚无提交"
+      )
+    );
+
+    const c2 = el(
+      "div",
+      `evidence-badge ${
+        snap.evidence.unappliedCount > 0
+          ? "is-warn"
+          : snap.evidence.applied
+            ? "is-ok"
+            : "is-unknown"
+      }`
+    );
+    c2.appendChild(el("span", "evidence-badge-label", "平台已应用"));
+    c2.appendChild(
+      el(
+        "span",
+        "evidence-badge-sub",
+        snap.evidence.unappliedCount > 0
+          ? `待确认: ${snap.evidence.unappliedBatches.map((b) => `#${b}`).join(",")}`
+          : snap.evidence.applied
+            ? `已确认 ${snap.evidence.appliedCount} 批`
+            : "未确认"
+      )
+    );
+
+    const c3 = el("div", "evidence-badge is-unknown");
+    c3.appendChild(el("span", "evidence-badge-label", "实际显示未知"));
+    c3.appendChild(el("span", "evidence-badge-sub", "不承诺已上屏"));
+
+    grid.append(c1, c2, c3);
+    evSection.appendChild(grid);
+    this.dom.inspectorScroll.appendChild(evSection);
+
+    // 2. Selected Node Inspector
+    const nodeSection = el("div");
+    nodeSection.appendChild(el("h3", "section-title", "选中节点检查器"));
+    const selectedEntry =
+      this.selectedNodeId != null ? layout.byId.get(this.selectedNodeId) : null;
+
+    if (!selectedEntry) {
+      nodeSection.appendChild(el("div", "pill", "点击左侧画布中任意节点查看详情与历史"));
+    } else {
+      const n = selectedEntry.node;
+      const lkey = lifecycleKey(snap.surface, snap.epoch, n.id, n.createdSeq);
+      const kv = el("div", "kv-list");
+      const addRow = (k, v) => {
+        kv.appendChild(el("div", "kv-k", k));
+        kv.appendChild(el("div", "kv-v", v));
+      };
+      addRow("匿名节点", `#${n.id} · ${n.kind} (gen ${n.gen})`);
+      addRow("生命周期键", lkey);
+      addRow("隐私策略", n.privacy);
+      addRow(
+        "屏幕坐标",
+        `x=${Math.round(selectedEntry.rect[0])}, y=${Math.round(selectedEntry.rect[1])}, ${Math.round(selectedEntry.rect[2])}×${Math.round(selectedEntry.rect[3])} pt`
+      );
+      addRow(
+        "相对坐标",
+        `x=${Math.round(n.frame[0])}, y=${Math.round(n.frame[1])}, ${Math.round(n.frame[2])}×${Math.round(n.frame[3])} pt`
+      );
+      const visText = {
+        visible: "可视区域内",
+        clipped_by_ancestor: "父裁剪区外（视口外）",
+        occluded_by_keyboard: "被底部键盘遮挡",
+        outside_viewport: "屏幕视口外",
+        hidden: "隐藏 (hidden/opacity=0)",
+      }[selectedEntry.visibility];
+      addRow("可见性", visText);
+      if (n.kind === "scroll") {
+        addRow("实际滚动", `x=${Math.round(n.scrollOffset[0])}, y=${Math.round(n.scrollOffset[1])} pt`);
+      }
+      if (n.inputState) {
+        addRow(
+          "输入状态",
+          `len=${n.inputState.len}, composing=${n.inputState.composing} (零明文)`
+        );
+      }
+      if (n.placeholder) {
+        addRow("占位说明", `${n.placeholder.control}: ${n.placeholder.reason}`);
+      }
+      addRow(
+        "上次变更",
+        `seq #${n.lastChangeSeq}${n.lastChangeBatch != null ? ` · batch #${n.lastChangeBatch}` : ""}`
+      );
+      nodeSection.appendChild(kv);
+
+      // Parent chain breadcrumb
+      const crumbs = el("div", "breadcrumb");
+      const chain = [];
+      let cur = n;
+      let hops = 0;
+      while (cur && hops < 16) {
+        chain.unshift(cur);
+        cur = cur.parent != null ? snap.mirror.nodes.get(cur.parent) : null;
+        hops += 1;
+      }
+      for (const cn of chain) {
+        const b = el("button", "crumb-btn", `#${cn.id} ${cn.kind}`);
+        b.addEventListener("click", () => {
+          this.selectedNodeId = cn.id;
+          this._renderCanvas();
+          this._renderInspector();
+        });
+        crumbs.appendChild(b);
+      }
+      nodeSection.appendChild(crumbs);
+
+      // Node lifecycle history jump (Create -> Modify -> Remove/Delete)
+      const hist = this.engine.getNodeLifecycleHistory(snap.surface, snap.epoch, n);
+      if (hist && hist.events.length > 0) {
+        const hTitle = el("h3", "section-title", "节点生命周期历史（点击跳转）");
+        hTitle.style.marginTop = "12px";
+        nodeSection.appendChild(hTitle);
+        const hList = el("div", "history-list");
+        for (const he of hist.events) {
+          const item = el(
+            "button",
+            `history-item${he.idx === this.currentIdx ? " is-current" : ""}`
+          );
+          const labelMap = {
+            create: "创建 Create",
+            modify: `变更 ${he.op || "Update"}`,
+            remove: "移除 Remove",
+            delete: "销毁 Delete",
+          };
+          item.appendChild(el("span", "", labelMap[he.type] || he.type));
+          item.appendChild(
+            el(
+              "span",
+              "time-sub",
+              `${formatSec(he.tUs, this.engine.startUs)} · B#${he.batch}`
+            )
+          );
+          item.addEventListener("click", () => this.seekToIndex(he.idx));
+          hList.appendChild(item);
+        }
+        nodeSection.appendChild(hList);
+      }
+    }
+    this.dom.inspectorScroll.appendChild(nodeSection);
+
+    // 3. Concurrent Request Marks & Bookmarks
+    const markSection = el("div");
+    markSection.appendChild(el("h3", "section-title", "并发业务标记与问题书签"));
+    const mList = el("div", "mark-list");
+    const allMarks = [];
+    this.engine.events.forEach((e, idx) => {
+      if (e.kind === "mark") {
+        const dict = this.engine.markDict.get(`${e.namespace}:${e.code}`);
+        allMarks.push({
+          idx,
+          seq: e.seq,
+          tUs: e.tUs,
+          namespace: e.namespace,
+          code: e.code,
+          request: e.request ?? null,
+          label: dict?.label ?? `${e.namespace}.${e.code}`,
+        });
+      }
+    });
+    for (const m of allMarks) {
+      const btn = el(
+        "button",
+        `mark-item${m.idx === this.currentIdx ? " is-current" : ""}`
+      );
+      const left = el("span", "ctrl-group");
+      if (m.code === "bookmark") {
+        left.appendChild(el("span", "pill pill-red", "问题标记"));
+      } else if (m.request != null) {
+        left.appendChild(
+          el("span", `req-chip ${m.request === 2 ? "req-2" : "req-1"}`, `req #${m.request}`)
+        );
+      }
+      left.appendChild(el("span", "", m.label));
+      btn.appendChild(left);
+      btn.appendChild(el("span", "time-sub", formatSec(m.tUs, this.engine.startUs)));
+      btn.addEventListener("click", () => this.seekToIndex(m.idx));
+      mList.appendChild(btn);
+    }
+    markSection.appendChild(mList);
+    this.dom.inspectorScroll.appendChild(markSection);
+  }
+
+  _renderTimelineTracks() {
+    clear(this.dom.trackInteraction);
+    clear(this.dom.trackCommit);
+    clear(this.dom.trackMark);
+    if (!this.engine) return;
+
+    const pct = (tUs) =>
+      `${Math.max(0, Math.min(100, ((tUs - this.engine.startUs) / this.engine.durationUs) * 100))}%`;
+
+    // Render grey evidence gap bands across all three lanes
+    for (const gap of this.engine.gapRanges) {
+      const leftPct = ((gap.startUs - this.engine.startUs) / this.engine.durationUs) * 100;
+      const widthPct = Math.max(
+        2,
+        ((gap.endUs - gap.startUs) / this.engine.durationUs) * 100
+      );
+      for (const lane of [
+        this.dom.trackInteraction,
+        this.dom.trackCommit,
+        this.dom.trackMark,
+      ]) {
+        const band = el("div", "track-gap-band");
+        band.style.left = `${leftPct}%`;
+        band.style.width = `${widthPct}%`;
+        band.title = `证据缺失 (${gap.reason}, lost=${gap.lost})`;
+        lane.appendChild(band);
+      }
+    }
+
+    this.engine.events.forEach((ev, idx) => {
+      const left = pct(ev.tUs);
+      if (ev.kind === "tap" || ev.kind === "scroll" || ev.kind === "viewport") {
+        const dot = el(
+          "div",
+          `track-dot ${
+            ev.kind === "tap"
+              ? "is-tap"
+              : ev.kind === "scroll"
+                ? "is-scroll"
+                : "is-viewport"
+          }`
+        );
+        dot.style.left = left;
+        dot.title = `${ev.kind} · ${formatSec(ev.tUs, this.engine.startUs)}`;
+        dot.addEventListener("click", () => this.seekToIndex(idx));
+        this.dom.trackInteraction.appendChild(dot);
+      } else if (ev.kind === "commit" || ev.kind === "checkpoint") {
+        let cls = "is-checkpoint";
+        if (ev.kind === "commit") {
+          const st = this.engine.batchStatus.get(ev.batch);
+          cls = st && st.appliedIdx != null ? "is-commit-applied" : "is-commit-unapplied";
+        }
+        const dot = el("div", `track-dot ${cls}`);
+        dot.style.left = left;
+        dot.title =
+          ev.kind === "commit"
+            ? `Commit B#${ev.batch} (${ev.ops.length} ops) · ${formatSec(ev.tUs, this.engine.startUs)}`
+            : `Checkpoint · ${formatSec(ev.tUs, this.engine.startUs)}`;
+        dot.addEventListener("click", () => this.seekToIndex(idx));
+        this.dom.trackCommit.appendChild(dot);
+      } else if (ev.kind === "mark") {
+        const cls =
+          ev.code === "bookmark"
+            ? "is-bookmark"
+            : ev.request === 2
+              ? "is-mark-r2"
+              : "is-mark-r1";
+        const dot = el("div", `track-dot ${cls}`);
+        dot.style.left = left;
+        dot.title = `${ev.namespace}.${ev.code}${ev.request ? ` [req #${ev.request}]` : ""} · ${formatSec(ev.tUs, this.engine.startUs)}`;
+        dot.addEventListener("click", () => this.seekToIndex(idx));
+        this.dom.trackMark.appendChild(dot);
+      }
+    });
+  }
+
+  _updatePlayhead() {
+    if (!this.engine || this.engine.events.length === 0) {
+      this.dom.timeReadout.textContent = "0.00 s / 0.00 s";
+      this.dom.timeSub.textContent = "seq #0";
+      this.dom.playheadLine.style.display = "none";
+      return;
+    }
+    const ev = this.engine.events[this.currentIdx];
+    this.dom.timeReadout.textContent = `${formatSec(ev.tUs, this.engine.startUs)} / ${formatSec(this.engine.endUs, this.engine.startUs)}`;
+    this.dom.timeSub.textContent = `seq #${ev.seq} · ${ev.kind}${ev.batch ? ` · B#${ev.batch}` : ""}`;
+
+    const laneRect = this.dom.trackCommit.getBoundingClientRect();
+    const wrapRect = this.dom.tracksWrap.getBoundingClientRect();
+    if (laneRect.width > 0) {
+      const ratio = Math.max(
+        0,
+        Math.min(1, (ev.tUs - this.engine.startUs) / this.engine.durationUs)
+      );
+      const x = laneRect.left - wrapRect.left + ratio * laneRect.width;
+      this.dom.playheadLine.style.display = "block";
+      this.dom.playheadLine.style.left = `${x}px`;
+    }
+  }
+}
+
+window.__nshReplayApp = new ReplayApp();
+</script>
+</body>
+</html>

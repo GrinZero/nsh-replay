@@ -1,0 +1,12 @@
+[package]
+name = "nsh-replay-demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nsh-core.workspace = true
+nsh-engine.workspace = true
+nsh-replay-protocol.workspace = true
+nsh-replay-recorder.workspace = true
+serde_json.workspace = true

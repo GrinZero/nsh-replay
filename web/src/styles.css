@@ -301,6 +301,11 @@ body {
   user-select: none;
 }
 
+.device-screen.is-desktop {
+  border-radius: 12px;
+  background: #f6f7f9;
+}
+
 .device-clip-mask {
   position: absolute;
   inset: 0;
@@ -308,6 +313,11 @@ body {
   overflow: hidden;
   pointer-events: none;
   border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.device-clip-mask.is-desktop {
+  border-radius: 12px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
 }
 
 .node-box {
@@ -369,25 +379,27 @@ body {
   height: 100%;
   display: flex;
   align-items: center;
-  padding: 0 6px;
+  padding: 0;
   font-size: 12px;
   font-weight: 500;
   color: #e2e8f0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  word-break: break-word;
+  white-space: pre-wrap;
 }
 
 .node-text-inner.is-masked {
-  color: #94a3b8;
+  align-items: center;
+  padding: 0 6px;
+  color: #64748b;
   font-family: var(--font-mono);
   font-size: 10.5px;
   background: repeating-linear-gradient(
     -45deg,
-    rgba(148, 163, 184, 0.08),
-    rgba(148, 163, 184, 0.08) 6px,
-    rgba(148, 163, 184, 0.16) 6px,
-    rgba(148, 163, 184, 0.16) 12px
+    rgba(100, 116, 139, 0.1),
+    rgba(100, 116, 139, 0.1) 6px,
+    rgba(100, 116, 139, 0.18) 6px,
+    rgba(100, 116, 139, 0.18) 12px
   );
   border-radius: 6px;
 }
@@ -403,13 +415,13 @@ body {
   padding: 6px;
   text-align: center;
   font-size: 10.5px;
-  color: #cbd5e1;
+  color: #4c1d95;
   background: repeating-linear-gradient(
     -45deg,
     rgba(124, 58, 237, 0.12),
     rgba(124, 58, 237, 0.12) 7px,
-    rgba(15, 23, 42, 0.28) 7px,
-    rgba(15, 23, 42, 0.28) 14px
+    rgba(124, 58, 237, 0.22) 7px,
+    rgba(124, 58, 237, 0.22) 14px
   );
   border-radius: inherit;
 }
@@ -420,10 +432,10 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 12px;
+  padding: 0 10px;
   font-family: var(--font-mono);
   font-size: 11px;
-  color: #94a3b8;
+  color: #475569;
 }
 
 .clip-overlay-box {
@@ -863,8 +875,8 @@ body {
 
 .toast-msg {
   position: fixed;
-  top: 62px;
-  right: 18px;
+  bottom: 184px;
+  left: 50%;
   padding: 8px 14px;
   border-radius: 8px;
   background: var(--text);
@@ -872,7 +884,7 @@ body {
   font-size: 12px;
   font-weight: 500;
   opacity: 0;
-  transform: translateY(-6px);
+  transform: translate(-50%, 6px);
   pointer-events: none;
   transition: opacity 150ms ease, transform 150ms ease;
   z-index: 1200;
@@ -880,7 +892,7 @@ body {
 
 .toast-msg.is-visible {
   opacity: 1;
-  transform: translateY(0);
+  transform: translate(-50%, 0);
 }
 
 .empty-state {

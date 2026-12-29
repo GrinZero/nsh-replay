@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
-use nsh_core::{Color, MountBatch, MountItem, NodeId, Points, ROOT_ID, ViewKind};
+use nsh_core::{Color, MountBatch, MountItem, NodeId, Points, ROOT_ID, TextAlign, ViewKind};
 use nsh_engine::MountSink;
 use nsh_replay_protocol::{
-    Op, PrivacyLevel, PrivacyPolicy, ViewKindTag, redact_tap_coords,
+    Op, PrivacyLevel, PrivacyPolicy, TextStyleMeta, ViewKindTag, redact_tap_coords,
 };
 
 use crate::recorder::SessionRecorder;
@@ -467,11 +467,31 @@ impl MountTranslator {
                     }
                     let level = self.effective_privacy(*id);
                     let redacted = self.policy.redact_text(&text.text, level);
+                    let first_style = text
+                        .spans
+                        .first()
+                        .map(|s| &s.style)
+                        .or(text.paragraph_strut.as_ref());
+                    let text_align = match text.align {
+                        TextAlign::Center => Some("center".to_string()),
+                        TextAlign::Right => Some("right".to_string()),
+                        TextAlign::Left | TextAlign::Auto => Some("left".to_string()),
+                        TextAlign::Justify => Some("justify".to_string()),
+                    };
+                    let style = first_style.map(|s| TextStyleMeta {
+                        color: color_to_hex(s.color),
+                        font_size: (s.font_size.0 > 0.0).then_some(s.font_size.0),
+                        font_weight: (s.font_weight > 0).then_some(s.font_weight),
+                        line_height: (s.line_height.0 > 0.0).then_some(s.line_height.0),
+                        text_align: text_align.clone(),
+                        no_wrap: text.no_wrap,
+                    });
                     ops.push(Op::Text {
                         id: *id,
                         display: redacted.display,
                         masked: redacted.masked,
                         char_len: redacted.char_len,
+                        style,
                     });
                 }
                 MountItem::Input { id, config } => {
@@ -643,6 +663,14 @@ impl MountTranslator {
 
     pub fn node_exists(&self, id: NodeId) -> bool {
         self.nodes.contains_key(&id)
+    }
+
+    pub fn is_inside_masked_subtree(&self, id: NodeId) -> bool {
+        self.masked_subtree_ancestor(id).is_some()
+            || self
+                .nodes
+                .get(&id)
+                .is_some_and(|e| e.own_level == PrivacyLevel::MaskSubtree)
     }
 }
 

@@ -308,8 +308,20 @@ pub fn validate_trace_file(
                             check_coord(*w, limits.max_coord_abs, seq)?;
                             check_coord(*h, limits.max_coord_abs, seq)?;
                         }
+                        Op::Text { style, .. } => {
+                            if let Some(ts) = style {
+                                if let Some(c) = &ts.color {
+                                    check_color(c, seq)?;
+                                }
+                                if let Some(fs) = ts.font_size {
+                                    check_coord(fs, limits.max_coord_abs, seq)?;
+                                }
+                                if let Some(lh) = ts.line_height {
+                                    check_coord(lh, limits.max_coord_abs, seq)?;
+                                }
+                            }
+                        }
                         Op::TreeOrder { .. }
-                        | Op::Text { .. }
                         | Op::Input { .. }
                         | Op::Modal { .. }
                         | Op::Placeholder { .. } => {}

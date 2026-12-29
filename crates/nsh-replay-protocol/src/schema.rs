@@ -355,6 +355,8 @@ pub enum Op {
         display: String,
         masked: bool,
         char_len: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<TextStyleMeta>,
     },
     Input {
         id: u32,
@@ -408,6 +410,23 @@ impl Default for NodeStyle {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TextStyleMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_weight: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_align: Option<String>,
+    #[serde(default)]
+    pub no_wrap: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MirrorNode {
@@ -433,6 +452,8 @@ pub struct MirrorNode {
     pub text_masked: bool,
     #[serde(default)]
     pub text_char_len: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_style: Option<TextStyleMeta>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_state: Option<InputMirrorState>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -522,6 +543,7 @@ impl MirrorState {
                 text: None,
                 text_masked: false,
                 text_char_len: 0,
+                text_style: None,
                 input_state: None,
                 scroll_content: None,
                 scroll_offset: [0.0, 0.0],

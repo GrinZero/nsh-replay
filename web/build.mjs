@@ -11,6 +11,7 @@ const enginePath = path.join(__dirname, "src", "engine.mjs");
 const appPath = path.join(__dirname, "src", "app.mjs");
 const demoMainPath = path.join(rootDir, "demo.nshrec.json");
 const demoCleanPath = path.join(__dirname, "src", "demo-clean.nshrec.json");
+const demoRealMacPath = path.join(rootDir, "real-macos-demo.nshrec.json");
 
 const template = fs.readFileSync(templatePath, "utf8");
 const css = fs.readFileSync(cssPath, "utf8");
@@ -36,6 +37,14 @@ if (fs.existsSync(demoCleanPath)) {
   demos.push({
     key: "demo-clean",
     label: "Demo 2 · Super-LOOI 完整无缺口对照会话",
+    trace,
+  });
+}
+if (fs.existsSync(demoRealMacPath)) {
+  const trace = JSON.parse(fs.readFileSync(demoRealMacPath, "utf8"));
+  demos.push({
+    key: "demo-real-macos",
+    label: "Demo 3 · macOS 真机实录会话 (nsh-platform-macos)",
     trace,
   });
 }

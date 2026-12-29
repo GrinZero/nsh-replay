@@ -21,15 +21,22 @@ nsh-replay/
 │   ├── nsh-replay-protocol/   # v2.0 协议、静态码表、隐私策略、确定性镜像与导入校验
 │   ├── nsh-replay-recorder/   # ObservingMountSink、单写入线程、背压/gap、checkpoint、原子导出
 │   └── nsh-replay-demo/       # 真实 nsh-core::Core 驱动 Super-LOOI 聊天场景导出 demo.nshrec.json
+├── examples/
+│   └── macos-demo/            # 真实 macOS 原生 NSH Demo App（QuickJS TSX + nsh-platform-macos AppKit 窗口）
 ├── patches/
+│   ├── nsh-macos-observer.patch     # 极简默认关闭零开销的 nsh-platform-macos 观测补丁（5 文件）
 │   └── nsh-mount-observer.patch.md
+├── scripts/
+│   ├── setup-patched-nsh.sh   # 隔离拉取 longbridge/nsh@6a83ed73f 至 .nsh-vendor/ 并打观测补丁
+│   └── run-macos-demo.sh      # 一键初始化补丁并启动真实 macOS 原生 NSH Demo 窗口
 ├── web/
 │   ├── src/                   # engine.mjs / app.mjs / styles.css / template.html
 │   ├── build.mjs              # 离线单文件构建器 -> nsh-replay.html
 │   └── tests/                 # engine.test.mjs (Node) & browser.smoke.mjs (Playwright Chromium)
-├── demo.nshrec.json           # 真实 NSH 引擎录制产物
+├── demo.nshrec.json           # 脚本驱动真实 nsh-core::Core 录制产物
+├── real-macos-demo.nshrec.json # 真机 macOS AppKit + QuickJS TSX 实录产物
 ├── nsh-replay.html            # 100% 离线单文件播放器
-└── artifacts/                 # Chromium 真机验收截图
+└── artifacts/                 # 真机原生窗口与 Chromium 回放高清对照截图
 ```
 
 ## 快速复现与验证
@@ -51,6 +58,9 @@ node --test web/tests/engine.test.mjs
 
 # 5. 运行 Chromium 真机交互、零外网请求与高清视觉截图验收
 node web/tests/browser.smoke.mjs
+
+# 6. 一键拉起真实 macOS 原生 NSH Demo App（自动隔离准备 .nsh-vendor/ 并打极简补丁）
+./scripts/run-macos-demo.sh
 ```
 
-直接用桌面浏览器打开 `nsh-replay.html` 即可完全离线播放内置样例或导入任意 `.nshrec.json` 文件。
+在 macOS 原生 Demo 窗口中可直接输入文本发送（触发双路并发流式回复与静态枚举 Mark）、滚轮滚动列表、开关隐私浮层 Modal、点击「标记问题」与「导出回放」生成 `real-macos-demo.nshrec.json`，随后点击「回放器」或直接打开 `nsh-replay.html` 导入校验。

@@ -128,6 +128,7 @@ impl MirrorReducer {
                         text: None,
                         text_masked: false,
                         text_char_len: 0,
+                        text_style: None,
                         input_state: None,
                         scroll_content: None,
                         scroll_offset: [0.0, 0.0],
@@ -279,11 +280,13 @@ impl MirrorReducer {
                 display,
                 masked,
                 char_len,
+                style,
             } => {
                 if let Some(node) = self.state.nodes.get_mut(id) {
                     node.text = Some(display.clone());
                     node.text_masked = *masked;
                     node.text_char_len = *char_len;
+                    node.text_style = style.clone();
                     node.last_change_seq = seq;
                     node.last_change_batch = Some(batch);
                 }

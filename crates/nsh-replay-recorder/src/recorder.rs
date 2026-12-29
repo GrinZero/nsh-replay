@@ -506,6 +506,16 @@ impl SessionRecorder {
         self.active.store(false, Ordering::SeqCst);
     }
 
+    /// Resumes recording after a manual pause in interactive diagnostic hosts.
+    pub fn resume_capture(&self) {
+        self.active.store(true, Ordering::SeqCst);
+    }
+
+    /// Returns the number of batches assigned so far (monotonic counter).
+    pub fn assigned_batch_count(&self) -> u64 {
+        self.next_batch_id.load(Ordering::Relaxed).saturating_sub(1)
+    }
+
     /// Discards all buffered recording data (PRD R01 / A07).
     pub fn discard(&self) {
         self.active.store(false, Ordering::SeqCst);
@@ -696,15 +706,29 @@ impl SessionRecorder {
 
     /// Records sanitized input length & IME composing state directly (zero plaintext).
     pub fn record_input_state(&self, id: u32, raw_text: &str, composing: bool, secure: bool) -> Option<u64> {
+        self.record_input_state_len(id, raw_text.chars().count(), composing, secure)
+    }
+
+    /// Records pre-redacted input length & IME composing state without ever accepting raw text.
+    pub fn record_input_state_len(
+        &self,
+        id: u32,
+        char_len: usize,
+        composing: bool,
+        secure: bool,
+    ) -> Option<u64> {
         if !self.is_active() {
             return None;
         }
-        // Strictly strip raw text before crossing thread boundary.
-        let len = raw_text.chars().count();
+        if let Ok(tr) = self.translator.lock() {
+            if tr.is_inside_masked_subtree(id) {
+                return None;
+            }
+        }
         self.record_commit_ops(
             vec![Op::Input {
                 id,
-                len,
+                len: char_len,
                 composing,
                 secure,
             }],

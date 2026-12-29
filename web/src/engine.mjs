@@ -175,8 +175,18 @@ export function validateTrace(trace, byteLength = null, limits = DEFAULT_IMPORT_
             checkCoord(op.w, limits.maxCoordAbs, ev.seq);
             checkCoord(op.h, limits.maxCoordAbs, ev.seq);
             break;
-          case "tree_order":
           case "text":
+            if (op.style?.color != null && !isValidColor(op.style.color)) {
+              throw new Error(`Invalid text color '${op.style.color}' at seq ${ev.seq}`);
+            }
+            if (op.style?.fontSize != null) {
+              checkCoord(op.style.fontSize, limits.maxCoordAbs, ev.seq);
+            }
+            if (op.style?.lineHeight != null) {
+              checkCoord(op.style.lineHeight, limits.maxCoordAbs, ev.seq);
+            }
+            break;
+          case "tree_order":
           case "input":
           case "modal":
           case "placeholder":
@@ -260,6 +270,7 @@ function makeEmptyMirror(root, epoch, viewport) {
     text: null,
     textMasked: false,
     textCharLen: 0,
+    textStyle: null,
     inputState: null,
     scrollContent: null,
     scrollOffset: [0, 0],
@@ -310,6 +321,7 @@ function cloneMirrorFromCheckpoint(cpState) {
       text: n.text ?? null,
       textMasked: Boolean(n.textMasked),
       textCharLen: n.textCharLen ?? 0,
+      textStyle: n.textStyle ? { ...n.textStyle } : null,
       inputState: n.inputState ? { ...n.inputState } : null,
       scrollContent: Array.isArray(n.scrollContent) ? [...n.scrollContent] : null,
       scrollOffset: Array.isArray(n.scrollOffset) ? [...n.scrollOffset] : [0, 0],
@@ -366,6 +378,7 @@ function applyOpToMirror(mirror, op, seq, batch) {
         text: null,
         textMasked: false,
         textCharLen: 0,
+        textStyle: null,
         inputState: null,
         scrollContent: null,
         scrollOffset: [0, 0],
@@ -504,6 +517,7 @@ function applyOpToMirror(mirror, op, seq, batch) {
         node.text = op.display;
         node.textMasked = Boolean(op.masked);
         node.textCharLen = op.char_len ?? 0;
+        node.textStyle = op.style ? { ...op.style } : null;
         node.lastChangeSeq = seq;
         node.lastChangeBatch = batch;
       }

@@ -464,19 +464,22 @@ class ReplayApp {
 
     this.dom.btnZoomReset.textContent = `${Math.round(this.zoom * 100)}%`;
 
-    const screen = el("div", "device-screen");
+    const screen = el("div", `device-screen${vp.w >= 460 ? " is-desktop" : ""}`);
     screen.style.width = `${vp.w}px`;
     screen.style.height = `${vp.h}px`;
 
-    // Determine draw order using treeOrder if available, fallback to DFS order
+    // Respect real NSH front-to-back paint order: strictly follow treeOrder (pre-order DFS),
+    // never breadth-first depth sort (otherwise deep scroll children paint over shallower Modals!).
     const orderIndex = new Map();
     (snap.mirror.treeOrder || []).forEach((id, i) => orderIndex.set(id, i));
+    const dfsIndex = new Map();
+    layout.items.forEach((it, i) => dfsIndex.set(it.id, i));
 
     const sortedItems = [...layout.items].sort((a, b) => {
-      if (a.depth !== b.depth) return a.depth - b.depth;
-      const oa = orderIndex.has(a.id) ? orderIndex.get(a.id) : 99999;
-      const ob = orderIndex.has(b.id) ? orderIndex.get(b.id) : 99999;
-      return oa - ob;
+      const oa = orderIndex.has(a.id) ? orderIndex.get(a.id) : null;
+      const ob = orderIndex.has(b.id) ? orderIndex.get(b.id) : null;
+      if (oa != null && ob != null && oa !== ob) return oa - ob;
+      return (dfsIndex.get(a.id) ?? 0) - (dfsIndex.get(b.id) ?? 0);
     });
 
     let offscreenNodes = [];
@@ -556,6 +559,37 @@ class ReplayApp {
         box.appendChild(inp);
       } else if (n.text != null) {
         const txt = el("div", `node-text-inner${n.textMasked ? " is-masked" : ""}`, n.text);
+        const ts = n.textStyle;
+        if (ts) {
+          const fs = ts.fontSize || 12;
+          const lh = ts.lineHeight || fs * 1.35;
+          if (ts.fontSize) {
+            txt.style.fontSize = `${n.textMasked ? Math.min(12, Math.max(10, fs - 1)) : fs}px`;
+          }
+          if (ts.lineHeight && !n.textMasked) {
+            txt.style.lineHeight = `${ts.lineHeight}px`;
+          }
+          if (ts.fontWeight && !n.textMasked) {
+            txt.style.fontWeight = String(ts.fontWeight);
+          }
+          if (ts.color && !n.textMasked) {
+            txt.style.color = cssColorFromHex8(ts.color);
+          }
+          if (ts.textAlign) {
+            txt.style.textAlign = ts.textAlign;
+            if (ts.textAlign === "center") txt.style.justifyContent = "center";
+            else if (ts.textAlign === "right") txt.style.justifyContent = "flex-end";
+          }
+          // CoreText single-line tight frames (height <= ~1.65x lineHeight) should never wrap
+          // due to sub-pixel font metric differences between CoreText and Chromium.
+          const isTightSingleLine = !n.textMasked && item.rect[3] <= lh * 1.65 && !n.text.includes("\n");
+          if (ts.noWrap || isTightSingleLine) {
+            txt.style.whiteSpace = "nowrap";
+            txt.style.overflow = "visible";
+          } else {
+            txt.style.whiteSpace = "pre-wrap";
+          }
+        }
         box.appendChild(txt);
       }
 
@@ -670,7 +704,8 @@ class ReplayApp {
       screen.appendChild(overlay);
     }
 
-    screen.appendChild(el("div", "device-clip-mask"));
+    const clipMask = el("div", `device-clip-mask${vp.w >= 460 ? " is-desktop" : ""}`);
+    screen.appendChild(clipMask);
     this.dom.deviceWrap.style.transform = `scale(${this.zoom})`;
     this.dom.deviceWrap.appendChild(screen);
 

@@ -12,6 +12,8 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - uses: Swatinem/rust-cache@v2
 
@@ -19,8 +21,14 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Run Rust workspace clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
       - name: Run Rust workspace tests
         run: cargo test --workspace
+
+      - name: Run L1 TSX SDK unit tests (Node)
+        run: node --test packages/nsh-replay/tests/*.test.mjs
 
       - name: Run offline replay engine tests (Node)
         run: node --test web/tests/engine.test.mjs

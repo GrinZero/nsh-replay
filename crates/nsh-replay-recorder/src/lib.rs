@@ -1,12 +1,15 @@
-pub mod adapter;
 pub mod clock;
+pub mod probe;
 pub mod recorder;
 
 #[cfg(test)]
 mod tests;
 
-pub use adapter::{MountTranslator, NoopMountSink, ObservingMountSink};
 pub use clock::{ManualClock, ReplayClock, SystemMonotonicClock};
+pub use probe::{
+    NoopPlatformProbe, PlatformProbe, ProbeBudget, ProbeCapabilities, ProbeDriver, ProbeError,
+    ProbeHit, ProbeInsets, ProbeNode, ProbeRequest, ProbeScrollState, SurfaceId, SurfaceSnapshot,
+};
 pub use recorder::{
-    RecorderConfig, RecorderError, RecorderStats, SessionRecorder,
+    NodeRegistration, RecorderConfig, RecorderError, RecorderStats, SessionRecorderV3, StandbyMode,
 };

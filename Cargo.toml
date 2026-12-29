@@ -3,15 +3,15 @@ resolver = "2"
 members = [
     "crates/nsh-replay-protocol",
     "crates/nsh-replay-recorder",
+    "crates/nsh-replay-nshm",
     "crates/nsh-replay-demo",
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/GrinZero/nsh-replay"
-homepage = "https://github.com/GrinZero/nsh-replay"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -23,5 +23,4 @@ thiserror = "2"
 crossbeam-channel = "0.5"
 nsh-replay-protocol = { path = "crates/nsh-replay-protocol" }
 nsh-replay-recorder = { path = "crates/nsh-replay-recorder" }
-nsh-core = { git = "https://github.com/longbridge/nsh.git", rev = "6a83ed73fcc82f3be54057e7eb786f47c81637b2" }
-nsh-engine = { git = "https://github.com/longbridge/nsh.git", rev = "6a83ed73fcc82f3be54057e7eb786f47c81637b2", default-features = false }
+nsh-replay-nshm = { path = "crates/nsh-replay-nshm" }

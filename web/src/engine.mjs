@@ -1,7 +1,9 @@
-// Pure offline replay engine for NSH Replay Protocol v2.0.
+// Pure offline replay engine for NSH Replay Protocol v3.0 (with read-only legacy v2 compatibility
+// and L3 `nsh test --trace` first-layer redacting import).
 // Shared by the standalone browser player and Node.js acceptance test suite.
 
-export const PROTOCOL_MAJOR = 2;
+export const PROTOCOL_MAJOR = 3;
+export const LEGACY_V2_MAJOR = 2;
 
 export const DEFAULT_IMPORT_LIMITS = Object.freeze({
   maxFileBytes: 32 * 1024 * 1024,
@@ -16,13 +18,34 @@ export function isValidColor(str) {
   return typeof str === "string" && COLOR_RE.test(str);
 }
 
+export function effectiveBottomInset(insets) {
+  const safe = insets?.safeArea?.[2] ?? 0;
+  const kb = insets?.keyboard?.[2] ?? 0;
+  return Math.max(Number.isFinite(safe) ? safe : 0, Number.isFinite(kb) ? kb : 0);
+}
+
 function checkCoord(val, limit, seq) {
   if (typeof val !== "number" || !Number.isFinite(val) || Math.abs(val) > limit) {
     throw new Error(`Out-of-bounds or non-finite coordinate (${val}) at seq ${seq}`);
   }
 }
 
-function validateTreeStructure(parents, maxDepth, seq) {
+function checkViewport(vp, limit, seq) {
+  if (!vp || typeof vp !== "object") {
+    throw new Error(`Malformed viewport at seq ${seq}`);
+  }
+  checkCoord(vp.w, limit, seq);
+  checkCoord(vp.h, limit, seq);
+  const safeArea = vp.insets?.safeArea || [0, 0, 0, 0];
+  const keyboard = vp.insets?.keyboard || [0, 0, 0, 0];
+  if (!Array.isArray(safeArea) || safeArea.length !== 4 || !Array.isArray(keyboard) || keyboard.length !== 4) {
+    throw new Error(`Malformed viewport insets at seq ${seq}`);
+  }
+  for (const v of safeArea) checkCoord(v, limit, seq);
+  for (const v of keyboard) checkCoord(v, limit, seq);
+}
+
+function validateTreeStructure(surfaceId, parents, maxDepth, seq) {
   let maxDepthSeen = 0;
   for (const id of parents.keys()) {
     let cursor = id;
@@ -30,7 +53,7 @@ function validateTreeStructure(parents, maxDepth, seq) {
     const seen = new Set();
     while (cursor != null) {
       if (seen.has(cursor)) {
-        throw new Error(`Cycle detected involving node #${cursor} at seq ${seq}`);
+        throw new Error(`Cycle detected involving node #${cursor} on surface ${surfaceId} at seq ${seq}`);
       }
       seen.add(cursor);
       depth += 1;
@@ -44,16 +67,509 @@ function validateTreeStructure(parents, maxDepth, seq) {
   return maxDepthSeen;
 }
 
-export function validateTrace(trace, byteLength = null, limits = DEFAULT_IMPORT_LIMITS) {
+function legacyInsetToV3(raw = [0, 0, 0, 0]) {
+  const bottom = Number.isFinite(raw[2]) ? raw[2] : 0;
+  const safeBottom = bottom > 44 ? Math.min(34, bottom) : bottom;
+  const kbBottom = bottom > 44 ? bottom : 0;
+  return {
+    safeArea: [raw[0] ?? 0, raw[1] ?? 0, safeBottom, raw[3] ?? 0],
+    keyboard: [0, 0, kbBottom, 0],
+  };
+}
+
+/**
+ * Safely upgrades a legacy Protocol v2.0 trace object into a read-only Protocol v3.0 trace object.
+ * - Verifies v2 event count and coordinate bounds first.
+ * - Strips ALL legacy input character lengths (`charLen` omitted) and masked text lengths.
+ * - Marks `legacyV2Converted: true`, `source: "legacy_v2"`, `evidence: "legacy_v2"`.
+ */
+export function upgradeV2ToV3(v2, limits = DEFAULT_IMPORT_LIMITS) {
+  if (!v2 || typeof v2 !== "object" || v2.major !== LEGACY_V2_MAJOR) {
+    throw new Error(`Invalid legacy v2 trace (major=${v2?.major})`);
+  }
+  if (!Array.isArray(v2.events) || !v2.integrity || v2.integrity.eventCount !== v2.events.length) {
+    throw new Error(
+      `Trace truncated: header reports ${v2.integrity?.eventCount} events, found ${v2.events?.length}`
+    );
+  }
+  if (!v2.viewport || !Array.isArray(v2.viewport.inset) || v2.viewport.inset.length !== 4) {
+    throw new Error("Invalid v2 trace: malformed viewport header");
+  }
+  checkCoord(v2.viewport.w, limits.maxCoordAbs, 0);
+  checkCoord(v2.viewport.h, limits.maxCoordAbs, 0);
+  for (const ins of v2.viewport.inset) checkCoord(ins, limits.maxCoordAbs, 0);
+
+  const surfaceId = v2.surfaceId ?? 1;
+  const root = v2.root ?? 0;
+  const initialVp = {
+    w: v2.viewport.w,
+    h: v2.viewport.h,
+    insets: legacyInsetToV3(v2.viewport.inset),
+    scaleFactor: 1,
+  };
+
+  const eventsV3 = [];
+  let seq = 0;
+  let batchOrdinal = 0;
+  let gapCount = 0;
+
+  for (const ev of v2.events) {
+    const mkBase = (nextSeq) => ({
+      seq: nextSeq,
+      surfaceId: ev.surface ?? surfaceId,
+      epoch: Math.max(1, ev.epoch ?? 1),
+      windowInstance: 1,
+      spaceId: 1,
+      source: "legacy_v2",
+      evidence: "legacy_v2",
+      timeKind: "monotonic",
+      tUs: ev.tUs ?? 0,
+    });
+
+    if (ev.kind === "commit") {
+      const ops = [];
+      for (const op of ev.ops || []) {
+        switch (op.op) {
+          case "create":
+            ops.push({
+              op: "create",
+              id: op.id,
+              kind: op.kind,
+              privacy: op.privacy,
+              gen: op.gen ?? 1,
+            });
+            break;
+          case "insert":
+            ops.push({
+              op: "insert",
+              parent: op.parent,
+              child: op.child,
+              ...(op.before != null ? { before: op.before } : {}),
+            });
+            break;
+          case "remove":
+            ops.push({ op: "remove", id: op.id });
+            break;
+          case "delete":
+            ops.push({ op: "delete", id: op.id });
+            break;
+          case "frame":
+            ops.push({ op: "frame", id: op.id, x: op.x, y: op.y, w: op.w, h: op.h });
+            break;
+          case "style":
+            ops.push({
+              op: "style",
+              id: op.id,
+              bg: op.bg ?? null,
+              radius: op.radius ?? 0,
+              opacity: op.opacity ?? 1,
+              overflow_hidden: Boolean(op.overflow_hidden ?? op.overflowHidden),
+              hidden: Boolean(op.hidden),
+              border_color: op.border_color ?? op.borderColor ?? null,
+              border_width: op.border_width ?? op.borderWidth ?? 0,
+            });
+            break;
+          case "text":
+            // Strip legacy char_len and masked character count!
+            ops.push({
+              op: "text",
+              id: op.id,
+              display: op.masked ? "[MASKED]" : op.display,
+              masked: Boolean(op.masked),
+              ...(op.style ? { style: op.style } : {}),
+            });
+            break;
+          case "input":
+            // Strip legacy `len` completely on read-only upgrade!
+            ops.push({
+              op: "input",
+              id: op.id,
+              redacted: true,
+              secure: Boolean(op.secure),
+              ime_composing: Boolean(op.composing),
+            });
+            break;
+          case "scroll_content":
+            ops.push({ op: "scroll_content", id: op.id, w: op.w, h: op.h });
+            break;
+          case "modal":
+            ops.push({
+              op: "modal",
+              id: op.id,
+              presented: Boolean(op.presented),
+              animation: op.animation || "",
+              presentation: op.presentation || "",
+            });
+            break;
+          case "placeholder":
+            ops.push({
+              op: "placeholder",
+              id: op.id,
+              control: op.control || "unknown",
+              reason: op.reason || "",
+            });
+            break;
+          case "tree_order":
+            ops.push({ op: "tree_order", order: Array.isArray(op.order) ? [...op.order] : [] });
+            break;
+          default:
+            break;
+        }
+      }
+      batchOrdinal += 1;
+      seq += 1;
+      eventsV3.push({
+        ...mkBase(seq),
+        kind: "trace_batch",
+        step_verb: "legacy_commit",
+        batch_ordinal: batchOrdinal,
+        ops,
+        skipped: ev.skipped ?? 0,
+      });
+    } else if (ev.kind === "tap") {
+      seq += 1;
+      eventsV3.push({
+        ...mkBase(seq),
+        kind: "touch",
+        phase: "start",
+        pointer_id: 1,
+        x: ev.x,
+        y: ev.y,
+        ...(ev.target != null ? { target: { nodeId: ev.target, generation: 0 } } : {}),
+        target_resolution: ev.masked ? "masked_container" : "unknown",
+        masked: Boolean(ev.masked),
+      });
+    } else if (ev.kind === "pointer") {
+      seq += 1;
+      eventsV3.push({
+        ...mkBase(seq),
+        kind: "pointer",
+        phase: ev.phase,
+        x: ev.x,
+        y: ev.y,
+        ...(ev.target != null ? { target: { nodeId: ev.target, generation: 0 } } : {}),
+        masked: Boolean(ev.masked),
+      });
+    } else if (ev.kind === "scroll") {
+      seq += 1;
+      eventsV3.push({
+        ...mkBase(seq),
+        kind: "scroll",
+        node_id: ev.id,
+        generation: 0,
+        offset: [ev.x, ev.y],
+        zoom_scale: 1,
+        final: Boolean(ev.final),
+      });
+    } else if (ev.kind === "viewport") {
+      seq += 1;
+      eventsV3.push({
+        ...mkBase(seq),
+        kind: "viewport_insets",
+        viewport: {
+          w: ev.w,
+          h: ev.h,
+          insets: legacyInsetToV3(ev.inset),
+          scaleFactor: 1,
+        },
+      });
+    } else if (ev.kind === "mark") {
+      seq += 1;
+      eventsV3.push({
+        ...mkBase(seq),
+        kind: "mark",
+        namespace: ev.namespace,
+        code: ev.code,
+        ...(ev.request != null ? { request: ev.request } : {}),
+      });
+    } else if (ev.kind === "gap") {
+      gapCount += 1;
+      seq += 1;
+      eventsV3.push({
+        ...mkBase(seq),
+        kind: "gap",
+        reason: ev.reason,
+        lost: ev.lost ?? 0,
+      });
+    }
+  }
+
+  return {
+    version: "3.0",
+    major: PROTOCOL_MAJOR,
+    minor: 0,
+    sessionId: v2.sessionId,
+    appVersion: v2.appVersion,
+    platform: v2.platform,
+    title: `[Legacy v2] ${v2.title || v2.sessionId}`,
+    legacyV2Converted: true,
+    surfaces: {
+      [String(surfaceId)]: {
+        surfaceId,
+        windowInstance: 1,
+        spaceId: 1,
+        root,
+        kind: "main_window",
+        labelCode: "legacy_v2_surface",
+        viewport: initialVp,
+      },
+    },
+    timeRange: v2.timeRange || { startUs: 0, endUs: 0, durationUs: 0 },
+    privacyPolicy: {
+      policyVersion: "3.0",
+      defaultLevel: "mask_text",
+      precedence: "MaskSubtree > MaskText > SafeStatic",
+      boundaryStatement: "Converted read-only from legacy Protocol v2.0 archive; legacy input lengths and masked text lengths were stripped.",
+      inputRedaction: "char_len omitted (None)",
+      sensitiveTapRedaction: "snapped to outer MaskSubtree container",
+      safeStaticLabelCount: v2.privacyPolicy?.safeStaticLabelCount ?? 0,
+    },
+    markDictionary: v2.markDictionary || [],
+    roleDictionary: [],
+    testIdDictionary: [],
+    coverage: {
+      sourcesPresent: ["legacy_v2"],
+      supportedEvents: ["trace_batch", "touch", "pointer", "scroll", "viewport_insets", "mark", "gap"],
+      placeholderKinds: v2.coverage?.placeholderKinds || {},
+      skippedItems: v2.coverage?.skippedItems ?? 0,
+      notes: [
+        "Converted read-only from legacy Protocol v2.0 archive.",
+        "Legacy input lengths, masked text lengths, and raw checkpoints were stripped on load.",
+      ],
+    },
+    integrity: {
+      status: gapCount > 0 ? "partial_gap" : "complete",
+      gapCount,
+      lostOps: v2.integrity?.lostOps ?? 0,
+      evictedKeyframes: v2.integrity?.evictedCheckpoints ?? 0,
+      eventCount: eventsV3.length,
+      eventsChecksum: "legacy-v2-upgraded",
+      segmentChecksums: [],
+      stopReason: v2.integrity?.stopReason ?? null,
+    },
+    events: eventsV3,
+  };
+}
+
+/**
+ * Local in-browser first-layer redacting importer for raw `nsh test --trace` text output.
+ * Mirrors `crates/nsh-replay-protocol/src/trace_import.rs`.
+ */
+export function importNshTestTraceText(rawText, target = "local-dev") {
+  const ALLOWED_VERBS = new Set([
+    "mount", "initial", "press", "tap", "long_press", "type", "compose",
+    "scroll", "swipe", "wait", "focus", "blur", "resize", "back", "close", "open",
+  ]);
+  const lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
+  const events = [];
+  let seq = 0;
+  let batchOrdinal = 0;
+  let gapCount = 0;
+  let current = null;
+  const knownNodes = new Set([0]);
+  const secureNodes = new Set();
+  const emittedSecure = new Set();
+
+  const parseNum = (body, key) => {
+    const m = body.match(new RegExp(`(?:^|[{,\\s])${key}\\s*:\\s*(-?\\d+(?:\\.\\d+)?)`));
+    return m ? Number(m[1]) : null;
+  };
+  const parseBool = (body, key) => {
+    const m = body.match(new RegExp(`(?:^|[{,\\s])${key}\\s*:\\s*(true|false)`));
+    return m ? m[1] === "true" : null;
+  };
+
+  const flush = (b) => {
+    if (!b) return;
+    if (b.lines.length !== b.expected) {
+      gapCount += 1;
+      seq += 1;
+      events.push({
+        seq,
+        surfaceId: 1,
+        epoch: 1,
+        windowInstance: 1,
+        spaceId: 1,
+        source: "trace_model_l3",
+        evidence: "trace_model",
+        timeKind: "ordinal",
+        ordinal: batchOrdinal + 1,
+        kind: "gap",
+        reason: "trace_parse_isolation",
+        lost: Math.max(1, Math.abs(b.expected - b.lines.length)),
+      });
+      return;
+    }
+    const ops = [];
+    let skipped = 0;
+    for (const line of b.lines) {
+      const t = line.trim();
+      if (t.startsWith("Create")) {
+        const id = parseNum(t, "id");
+        const km = t.match(/kind\s*:\s*([A-Za-z]+)/);
+        if (id != null && !knownNodes.has(id)) {
+          knownNodes.add(id);
+          ops.push({ op: "create", id, kind: (km?.[1] || "view").toLowerCase(), privacy: "mask_text", gen: 1 });
+        }
+      } else if (t.startsWith("Insert")) {
+        const parent = parseNum(t, "parent");
+        const child = parseNum(t, "child");
+        if (parent != null && child != null && parent !== child) {
+          ops.push({ op: "insert", parent, child });
+        }
+      } else if (t.startsWith("Delete")) {
+        const id = parseNum(t, "id");
+        if (id != null) {
+          knownNodes.delete(id);
+          ops.push({ op: "delete", id });
+        }
+      } else if (t.startsWith("Frame {") || t.startsWith("Frame{")) {
+        const id = parseNum(t, "id");
+        const x = parseNum(t, "x");
+        const y = parseNum(t, "y");
+        const w = parseNum(t, "w");
+        const h = parseNum(t, "h");
+        if (id != null && x != null && y != null && w != null && h != null) {
+          ops.push({ op: "frame", id, x, y, w, h });
+        }
+      } else if (t.startsWith("Text")) {
+        const id = parseNum(t, "id");
+        if (id != null) {
+          ops.push({ op: "text", id, display: "[REDACTED TRACE TEXT]", masked: true });
+        }
+      } else if (t.startsWith("InputValue") || t.startsWith("Input")) {
+        const id = parseNum(t, "id");
+        if (id != null) {
+          const isSec = Boolean(parseBool(t, "secure") || parseBool(t, "masked") || secureNodes.has(id));
+          if (isSec) secureNodes.add(id);
+          if (!isSec || !emittedSecure.has(id)) {
+            if (isSec) emittedSecure.add(id);
+            ops.push({ op: "input", id, redacted: true, secure: isSec, ime_composing: false });
+          }
+        }
+      } else {
+        skipped += 1;
+      }
+    }
+    if (ops.length === 0 && b.verb === "type") return;
+    batchOrdinal += 1;
+    seq += 1;
+    events.push({
+      seq,
+      surfaceId: 1,
+      epoch: 1,
+      windowInstance: 1,
+      spaceId: 1,
+      source: "trace_model_l3",
+      evidence: "trace_model",
+      timeKind: "ordinal",
+      ordinal: batchOrdinal,
+      kind: "trace_batch",
+      step_verb: b.verb,
+      batch_ordinal: batchOrdinal,
+      ops,
+      skipped,
+    });
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+    const hm = line.match(/^── (.+): (\d+) items$/);
+    if (hm) {
+      flush(current);
+      const rawVerb = hm[1].trim().split(/[(\s:/]/)[0].toLowerCase();
+      current = {
+        verb: ALLOWED_VERBS.has(rawVerb) ? rawVerb : "step",
+        expected: Number(hm[2]),
+        lines: [],
+      };
+    } else if (line.startsWith("   ") && line.trim() && current) {
+      current.lines.push(line);
+    }
+  }
+  flush(current);
+
+  if (events.length === 0) {
+    throw new Error("No valid `── <step>: <N> items` batches found in trace text");
+  }
+
+  return {
+    version: "3.0",
+    major: PROTOCOL_MAJOR,
+    minor: 0,
+    sessionId: "sess_browser_trace_l3",
+    appVersion: "nsh-test-trace (local)",
+    platform: `Dev Trace (${target})`,
+    title: `Dev Trace Import (${target}) · Redacted Model`,
+    legacyV2Converted: false,
+    surfaces: {
+      "1": {
+        surfaceId: 1,
+        windowInstance: 1,
+        spaceId: 1,
+        root: 0,
+        kind: "trace_virtual",
+        labelCode: `trace_${target}`,
+        viewport: { w: 390, h: 844, insets: { safeArea: [0, 0, 0, 0], keyboard: [0, 0, 0, 0] }, scaleFactor: 1 },
+      },
+    },
+    timeRange: { startUs: 0, endUs: 0, durationUs: 0 },
+    privacyPolicy: {
+      policyVersion: "3.0",
+      defaultLevel: "mask_text",
+      precedence: "MaskSubtree > MaskText > SafeStatic",
+      boundaryStatement: "Browser local Dev Trace L3 import stripped plaintext and input counts before queueing.",
+      inputRedaction: "char_len omitted (None)",
+      sensitiveTapRedaction: "trace_model only",
+      safeStaticLabelCount: 0,
+    },
+    markDictionary: [],
+    roleDictionary: [],
+    testIdDictionary: [],
+    coverage: {
+      sourcesPresent: ["trace_model_l3"],
+      supportedEvents: ["trace_batch", "gap"],
+      placeholderKinds: {},
+      skippedItems: 0,
+      notes: ["Evidence level: trace_model (not on-screen production proof)."],
+    },
+    integrity: {
+      status: gapCount > 0 ? "partial_gap" : "complete",
+      gapCount,
+      lostOps: 0,
+      evictedKeyframes: 0,
+      eventCount: events.length,
+      eventsChecksum: "browser-l3-import",
+      segmentChecksums: [],
+      stopReason: null,
+    },
+    events,
+  };
+}
+
+/**
+ * Validates a v3.0 trace (or safely upgrades legacy v2.0 read-only first).
+ * Returns `{ trace, report }` where `trace` is guaranteed to be Protocol v3.0.
+ */
+export function validateTrace(rawTrace, byteLength = null, limits = DEFAULT_IMPORT_LIMITS) {
   if (byteLength != null && byteLength > limits.maxFileBytes) {
     throw new Error(`File exceeds size limit (${byteLength} > ${limits.maxFileBytes} bytes)`);
   }
-  if (!trace || typeof trace !== "object") {
+  if (!rawTrace || typeof rawTrace !== "object") {
     throw new Error("Invalid trace: root must be a JSON object");
   }
-  if (trace.major !== PROTOCOL_MAJOR) {
-    throw new Error(`Unsupported protocol major version: ${trace.major} (expected ${PROTOCOL_MAJOR})`);
+
+  let trace = rawTrace;
+  let upgradedFromV2 = Boolean(rawTrace.legacyV2Converted);
+  if (rawTrace.major === LEGACY_V2_MAJOR) {
+    trace = upgradeV2ToV3(rawTrace, limits);
+    upgradedFromV2 = true;
+  } else if (rawTrace.major !== PROTOCOL_MAJOR) {
+    throw new Error(
+      `Unsupported protocol major version: ${rawTrace.major} (expected ${PROTOCOL_MAJOR})`
+    );
   }
+
   if (!Array.isArray(trace.events)) {
     throw new Error("Invalid trace: missing events array");
   }
@@ -76,19 +592,18 @@ export function validateTrace(trace, byteLength = null, limits = DEFAULT_IMPORT_
       );
     }
   }
-  if (!trace.viewport || !Array.isArray(trace.viewport.inset) || trace.viewport.inset.length !== 4) {
-    throw new Error("Invalid trace: malformed viewport header");
-  }
-  checkCoord(trace.viewport.w, limits.maxCoordAbs, 0);
-  checkCoord(trace.viewport.h, limits.maxCoordAbs, 0);
-  for (const ins of trace.viewport.inset) {
-    checkCoord(ins, limits.maxCoordAbs, 0);
+
+  const surfaceStates = new Map();
+  const surfacesObj = trace.surfaces || {};
+  for (const [k, desc] of Object.entries(surfacesObj)) {
+    const sid = Number(k);
+    checkViewport(desc.viewport, limits.maxCoordAbs, 0);
+    const parents = new Map([[desc.root ?? 0, null]]);
+    surfaceStates.set(sid, { epoch: 0, root: desc.root ?? 0, parents });
   }
 
   let prevSeq = -1;
-  let activeEpoch = 0;
-  const parents = new Map([[trace.root, null]]);
-  let maxNodesSeen = 1;
+  let maxNodesSeen = Math.max(1, surfaceStates.size);
   let maxDepthSeen = 1;
   let gapCount = 0;
 
@@ -102,174 +617,159 @@ export function validateTrace(trace, byteLength = null, limits = DEFAULT_IMPORT_
     }
     prevSeq = ev.seq;
 
-    if (ev.epoch > activeEpoch) {
-      activeEpoch = ev.epoch;
-      parents.clear();
-      parents.set(trace.root, null);
+    const sid = ev.surfaceId ?? 1;
+    let st = surfaceStates.get(sid);
+    if (!st) {
+      st = { epoch: 0, root: 0, parents: new Map([[0, null]]) };
+      surfaceStates.set(sid, st);
     }
 
-    if (ev.kind === "commit") {
-      if (!Array.isArray(ev.ops)) {
-        throw new Error(`Commit event at seq ${ev.seq} missing ops array`);
-      }
-      for (const op of ev.ops) {
-        switch (op.op) {
-          case "create":
-            if (parents.has(op.id)) {
-              throw new Error(`Duplicate create for active node #${op.id} at seq ${ev.seq}`);
-            }
-            parents.set(op.id, null);
-            if (parents.size > limits.maxNodes) {
-              throw new Error(`Node count exceeded limit (${parents.size} > ${limits.maxNodes}) at seq ${ev.seq}`);
-            }
-            if (parents.size > maxNodesSeen) maxNodesSeen = parents.size;
-            break;
-          case "insert":
-            if (op.parent === op.child) {
-              throw new Error(`Self-parent cycle on node #${op.child} at seq ${ev.seq}`);
-            }
-            parents.set(op.child, op.parent);
-            break;
-          case "remove":
-            if (parents.has(op.id)) parents.set(op.id, null);
-            break;
-          case "delete":
-            parents.delete(op.id);
-            for (const [nid, pid] of parents.entries()) {
-              if (pid === op.id) parents.set(nid, null);
-            }
-            break;
-          case "frame":
-            checkCoord(op.x, limits.maxCoordAbs, ev.seq);
-            checkCoord(op.y, limits.maxCoordAbs, ev.seq);
-            checkCoord(op.w, limits.maxCoordAbs, ev.seq);
-            checkCoord(op.h, limits.maxCoordAbs, ev.seq);
-            break;
-          case "frame_from":
-            if (Array.isArray(op.rates)) {
-              for (const r of op.rates) checkCoord(r, limits.maxCoordAbs, ev.seq);
-            }
-            break;
-          case "frame_content":
-            checkCoord(op.w, limits.maxCoordAbs, ev.seq);
-            checkCoord(op.h, limits.maxCoordAbs, ev.seq);
-            break;
-          case "overflow":
-            if (Array.isArray(op.extent)) {
-              for (const v of op.extent) checkCoord(v, limits.maxCoordAbs, ev.seq);
-            }
-            break;
-          case "style":
-            if (op.bg != null && !isValidColor(op.bg)) {
-              throw new Error(`Invalid background color '${op.bg}' at seq ${ev.seq}`);
-            }
-            if (op.border_color != null && !isValidColor(op.border_color)) {
-              throw new Error(`Invalid border color '${op.border_color}' at seq ${ev.seq}`);
-            }
-            checkCoord(op.radius ?? 0, limits.maxCoordAbs, ev.seq);
-            if (typeof op.opacity !== "number" || !Number.isFinite(op.opacity) || op.opacity < 0 || op.opacity > 1) {
-              throw new Error(`Invalid opacity ${op.opacity} at seq ${ev.seq}`);
-            }
-            break;
-          case "scroll_content":
-            checkCoord(op.w, limits.maxCoordAbs, ev.seq);
-            checkCoord(op.h, limits.maxCoordAbs, ev.seq);
-            break;
-          case "text":
-            if (op.style?.color != null && !isValidColor(op.style.color)) {
-              throw new Error(`Invalid text color '${op.style.color}' at seq ${ev.seq}`);
-            }
-            if (op.style?.fontSize != null) {
-              checkCoord(op.style.fontSize, limits.maxCoordAbs, ev.seq);
-            }
-            if (op.style?.lineHeight != null) {
-              checkCoord(op.style.lineHeight, limits.maxCoordAbs, ev.seq);
-            }
-            break;
-          case "tree_order":
-          case "input":
-          case "modal":
-          case "placeholder":
-            break;
-          default:
-            throw new Error(`Unknown structural op '${op.op}' at seq ${ev.seq}`);
+    if ((ev.epoch ?? 1) > st.epoch) {
+      st.epoch = ev.epoch ?? 1;
+      st.parents.clear();
+      st.parents.set(st.root, null);
+    }
+
+    const kind = ev.kind;
+    if (kind === "register_node") {
+      const nid = ev.node_id ?? ev.nodeId;
+      const parent = ev.parent ?? null;
+      const frame = ev.frame || [0, 0, 0, 0];
+      for (const c of frame) checkCoord(c, limits.maxCoordAbs, ev.seq);
+      if (parent != null) {
+        if (parent === nid) {
+          throw new Error(`Cycle detected involving node #${nid} on surface ${sid} at seq ${ev.seq}`);
+        }
+        if (!st.parents.has(parent)) {
+          throw new Error(
+            `Cross-surface or unknown parent #${parent} for child #${nid} on surface ${sid} at seq ${ev.seq}`
+          );
         }
       }
-      const depth = validateTreeStructure(parents, limits.maxTreeDepth, ev.seq);
-      if (depth > maxDepthSeen) maxDepthSeen = depth;
-    } else if (ev.kind === "tap" || ev.kind === "pointer") {
+      st.parents.set(nid, parent);
+      const total = [...surfaceStates.values()].reduce((acc, s) => acc + s.parents.size, 0);
+      if (total > limits.maxNodes) {
+        throw new Error(`Node count exceeded limit (${total} > ${limits.maxNodes}) at seq ${ev.seq}`);
+      }
+      maxNodesSeen = Math.max(maxNodesSeen, total);
+      maxDepthSeen = Math.max(maxDepthSeen, validateTreeStructure(sid, st.parents, limits.maxTreeDepth, ev.seq));
+    } else if (kind === "update_node") {
+      if (Array.isArray(ev.frame)) {
+        for (const c of ev.frame) checkCoord(c, limits.maxCoordAbs, ev.seq);
+      }
+    } else if (kind === "unregister_node") {
+      const nid = ev.node_id ?? ev.nodeId;
+      st.parents.delete(nid);
+      for (const [cid, pid] of st.parents.entries()) {
+        if (pid === nid) st.parents.set(cid, null);
+      }
+    } else if (kind === "input_state") {
+      const redacted = Boolean(ev.redacted);
+      const secure = Boolean(ev.secure);
+      const ime = Boolean(ev.ime_composing ?? ev.imeComposing);
+      const charLen = ev.char_len ?? ev.charLen;
+      const bucket = ev.state_bucket ?? ev.stateBucket;
+      if ((redacted || secure || ime) && (charLen != null || bucket != null)) {
+        throw new Error(`Sensitive/redacted input leaked charLen at seq ${ev.seq}`);
+      }
+    } else if (kind === "touch" || kind === "pointer") {
       checkCoord(ev.x, limits.maxCoordAbs, ev.seq);
       checkCoord(ev.y, limits.maxCoordAbs, ev.seq);
-    } else if (ev.kind === "scroll") {
-      checkCoord(ev.x, limits.maxCoordAbs, ev.seq);
-      checkCoord(ev.y, limits.maxCoordAbs, ev.seq);
-    } else if (ev.kind === "viewport") {
-      checkCoord(ev.w, limits.maxCoordAbs, ev.seq);
-      checkCoord(ev.h, limits.maxCoordAbs, ev.seq);
-      if (!Array.isArray(ev.inset) || ev.inset.length !== 4) {
-        throw new Error(`Invalid viewport inset at seq ${ev.seq}`);
-      }
-      for (const ins of ev.inset) checkCoord(ins, limits.maxCoordAbs, ev.seq);
-    } else if (ev.kind === "checkpoint") {
-      const nodesObj = ev.state?.nodes || {};
-      const entries = Object.entries(nodesObj);
-      if (entries.length > limits.maxNodes) {
-        throw new Error(`Checkpoint node count exceeded limit at seq ${ev.seq}`);
-      }
-      parents.clear();
-      for (const [k, n] of entries) {
-        const nid = Number(k);
+    } else if (kind === "scroll") {
+      const off = ev.offset || [0, 0];
+      checkCoord(off[0], limits.maxCoordAbs, ev.seq);
+      checkCoord(off[1], limits.maxCoordAbs, ev.seq);
+    } else if (kind === "viewport_insets" || kind === "surface_lifecycle") {
+      checkViewport(ev.viewport, limits.maxCoordAbs, ev.seq);
+    } else if (kind === "native_snapshot") {
+      checkViewport(ev.viewport, limits.maxCoordAbs, ev.seq);
+      for (const n of ev.nodes || []) {
         for (const c of n.frame || [0, 0, 0, 0]) checkCoord(c, limits.maxCoordAbs, ev.seq);
-        if (n.style?.bg != null && !isValidColor(n.style.bg)) {
-          throw new Error(`Invalid checkpoint color '${n.style.bg}' at seq ${ev.seq}`);
-        }
-        parents.set(nid, n.parent ?? null);
       }
-      const depth = validateTreeStructure(parents, limits.maxTreeDepth, ev.seq);
-      if (depth > maxDepthSeen) maxDepthSeen = depth;
-      if (parents.size > maxNodesSeen) maxNodesSeen = parents.size;
-    } else if (ev.kind === "gap") {
+    } else if (kind === "trace_batch") {
+      for (const op of ev.ops || []) {
+        if (op.op === "create") {
+          st.parents.set(op.id, null);
+          maxNodesSeen = Math.max(maxNodesSeen, st.parents.size);
+        } else if (op.op === "insert") {
+          if (op.parent === op.child) {
+            throw new Error(`Cycle detected involving node #${op.child} on surface ${sid} at seq ${ev.seq}`);
+          }
+          st.parents.set(op.child, op.parent);
+        } else if (op.op === "delete") {
+          st.parents.delete(op.id);
+        } else if (op.op === "frame") {
+          for (const c of [op.x, op.y, op.w, op.h]) checkCoord(c, limits.maxCoordAbs, ev.seq);
+        } else if (op.op === "input") {
+          const charLen = op.char_len ?? op.charLen;
+          if ((op.redacted || op.secure || op.ime_composing) && charLen != null) {
+            throw new Error(`Sensitive/redacted input op leaked charLen at seq ${ev.seq}`);
+          }
+        }
+      }
+      maxDepthSeen = Math.max(maxDepthSeen, validateTreeStructure(sid, st.parents, limits.maxTreeDepth, ev.seq));
+    } else if (kind === "keyframe") {
+      const state = ev.state;
+      checkViewport(state.viewport, limits.maxCoordAbs, ev.seq);
+      st.parents.clear();
+      for (const [nk, n] of Object.entries(state.nodes || {})) {
+        const nid = Number(nk);
+        for (const c of n.frame || [0, 0, 0, 0]) checkCoord(c, limits.maxCoordAbs, ev.seq);
+        if (n.inputState && (n.inputState.redacted || n.inputState.secure || n.inputState.imeComposing) && n.inputState.charLen != null) {
+          throw new Error(`Keyframe leaked sensitive input charLen at seq ${ev.seq}`);
+        }
+        st.parents.set(nid, n.parent ?? null);
+      }
+      maxNodesSeen = Math.max(maxNodesSeen, st.parents.size);
+      maxDepthSeen = Math.max(maxDepthSeen, validateTreeStructure(sid, st.parents, limits.maxTreeDepth, ev.seq));
+    } else if (kind === "gap") {
       gapCount += 1;
     }
   }
 
   return {
-    eventCount: trace.events.length,
-    maxNodesSeen,
-    maxDepthSeen,
-    gapCount,
+    trace,
+    report: {
+      eventCount: trace.events.length,
+      surfaceCount: surfaceStates.size,
+      maxNodesSeen,
+      maxDepthSeen,
+      gapCount,
+      upgradedFromV2,
+    },
   };
 }
 
-export function lifecycleKey(surface, epoch, id, createdSeq) {
-  return `s${surface}:e${epoch}:n${id}:c${createdSeq}`;
+export function lifecycleKey(surfaceId, epoch, id, createdSeq) {
+  return `s${surfaceId}:e${epoch}:n${id}:c${createdSeq}`;
 }
 
-function makeEmptyMirror(root, epoch, viewport) {
+function makeEmptySurfaceMirror(desc, epoch) {
+  const root = desc?.root ?? 0;
+  const vp = structuredClone(
+    desc?.viewport || {
+      w: 390,
+      h: 844,
+      insets: { safeArea: [0, 0, 0, 0], keyboard: [0, 0, 0, 0] },
+      scaleFactor: 1,
+    }
+  );
   const nodes = new Map();
   nodes.set(root, {
     id: root,
-    gen: 0,
+    gen: 1,
     kind: "root",
     privacy: "mask_text",
+    roleCode: "surface_root",
+    testIdCode: null,
     parent: null,
     children: [],
-    frame: [0, 0, viewport.w, viewport.h],
-    frameFrom: null,
-    frameContent: null,
-    overflowExtent: null,
-    style: {
-      bg: null,
-      radius: 0,
-      opacity: 1,
-      overflowHidden: false,
-      hidden: false,
-      borderColor: null,
-      borderWidth: 0,
-    },
+    frame: [0, 0, vp.w, vp.h],
+    style: { bg: null, radius: 0, opacity: 1, overflowHidden: false, hidden: false, borderColor: null, borderWidth: 0 },
+    pointerEvents: "auto",
     text: null,
     textMasked: false,
-    textCharLen: 0,
+    textCharLen: null,
     textStyle: null,
     inputState: null,
     scrollContent: null,
@@ -278,37 +778,38 @@ function makeEmptyMirror(root, epoch, viewport) {
     placeholder: null,
     createdSeq: 0,
     lastChangeSeq: 0,
-    lastChangeBatch: null,
   });
   return {
+    surfaceId: desc?.surfaceId ?? 1,
+    windowInstance: desc?.windowInstance ?? 1,
+    spaceId: desc?.spaceId ?? 1,
     root,
     epoch,
-    viewport: { w: viewport.w, h: viewport.h, inset: [...viewport.inset] },
+    viewport: vp,
     nodes,
     treeOrder: [root],
-    unappliedBatches: [],
-    appliedBatches: [],
-    nextGen: 1,
-    corrupted: false,
+    nativeSnapshot: null,
+    lastTouch: null,
     activeGap: null,
+    nextGen: 2,
+    corrupted: false,
   };
 }
 
-function cloneMirrorFromCheckpoint(cpState) {
+function cloneMirrorFromKeyframe(rawState) {
   const nodes = new Map();
-  for (const [k, n] of Object.entries(cpState.nodes || {})) {
+  for (const [k, n] of Object.entries(rawState.nodes || {})) {
     const id = Number(k);
     nodes.set(id, {
-      id: n.id,
-      gen: n.gen ?? 0,
-      kind: n.kind,
-      privacy: n.privacy,
+      id,
+      gen: n.gen ?? 1,
+      kind: n.kind || "view",
+      privacy: n.privacy || "mask_text",
+      roleCode: n.roleCode ?? null,
+      testIdCode: n.testIdCode ?? null,
       parent: n.parent ?? null,
       children: Array.isArray(n.children) ? [...n.children] : [],
       frame: Array.isArray(n.frame) ? [...n.frame] : [0, 0, 0, 0],
-      frameFrom: n.frameFrom ? { ...n.frameFrom, rates: [...n.frameFrom.rates] } : null,
-      frameContent: n.frameContent ? { ...n.frameContent } : null,
-      overflowExtent: Array.isArray(n.overflowExtent) ? [...n.overflowExtent] : null,
       style: {
         bg: n.style?.bg ?? null,
         radius: n.style?.radius ?? 0,
@@ -318,9 +819,10 @@ function cloneMirrorFromCheckpoint(cpState) {
         borderColor: n.style?.borderColor ?? null,
         borderWidth: n.style?.borderWidth ?? 0,
       },
+      pointerEvents: n.pointerEvents || "auto",
       text: n.text ?? null,
       textMasked: Boolean(n.textMasked),
-      textCharLen: n.textCharLen ?? 0,
+      textCharLen: n.textCharLen ?? null,
       textStyle: n.textStyle ? { ...n.textStyle } : null,
       inputState: n.inputState ? { ...n.inputState } : null,
       scrollContent: Array.isArray(n.scrollContent) ? [...n.scrollContent] : null,
@@ -329,55 +831,45 @@ function cloneMirrorFromCheckpoint(cpState) {
       placeholder: n.placeholder ? { ...n.placeholder } : null,
       createdSeq: n.createdSeq ?? 0,
       lastChangeSeq: n.lastChangeSeq ?? 0,
-      lastChangeBatch: n.lastChangeBatch ?? null,
     });
   }
   return {
-    root: cpState.root,
-    epoch: cpState.epoch,
-    viewport: {
-      w: cpState.viewport.w,
-      h: cpState.viewport.h,
-      inset: [...cpState.viewport.inset],
-    },
+    surfaceId: rawState.surfaceId,
+    windowInstance: rawState.windowInstance ?? 1,
+    spaceId: rawState.spaceId ?? 1,
+    root: rawState.root ?? 0,
+    epoch: rawState.epoch ?? 1,
+    viewport: structuredClone(rawState.viewport),
     nodes,
-    treeOrder: Array.isArray(cpState.treeOrder) ? [...cpState.treeOrder] : [cpState.root],
-    unappliedBatches: Array.isArray(cpState.unappliedBatches) ? [...cpState.unappliedBatches] : [],
-    appliedBatches: Array.isArray(cpState.appliedBatches) ? [...cpState.appliedBatches] : [],
-    nextGen: cpState.nextGen ?? 1,
-    corrupted: Boolean(cpState.corrupted),
+    treeOrder: Array.isArray(rawState.treeOrder) ? [...rawState.treeOrder] : [rawState.root ?? 0],
+    nativeSnapshot: rawState.nativeSnapshot ? structuredClone(rawState.nativeSnapshot) : null,
+    lastTouch: rawState.lastTouch ? structuredClone(rawState.lastTouch) : null,
     activeGap: null,
+    nextGen: rawState.nextGen ?? 2,
+    corrupted: Boolean(rawState.corrupted),
   };
 }
 
-function applyOpToMirror(mirror, op, seq, batch) {
+function applyOpToSurfaceMirror(mirror, op, seq) {
   switch (op.op) {
     case "create": {
       const gen = op.gen > 0 ? op.gen : mirror.nextGen++;
-      if (op.gen >= mirror.nextGen) mirror.nextGen = op.gen + 1;
+      mirror.nextGen = Math.max(mirror.nextGen, gen + 1);
       mirror.nodes.set(op.id, {
         id: op.id,
         gen,
-        kind: op.kind,
-        privacy: op.privacy,
+        kind: op.kind || "view",
+        privacy: op.privacy || "mask_text",
+        roleCode: null,
+        testIdCode: op.test_id_code ?? op.testIdCode ?? null,
         parent: null,
         children: [],
         frame: [0, 0, 0, 0],
-        frameFrom: null,
-        frameContent: null,
-        overflowExtent: null,
-        style: {
-          bg: null,
-          radius: 0,
-          opacity: 1,
-          overflowHidden: false,
-          hidden: false,
-          borderColor: null,
-          borderWidth: 0,
-        },
+        style: { bg: null, radius: 0, opacity: 1, overflowHidden: false, hidden: false, borderColor: null, borderWidth: 0 },
+        pointerEvents: "auto",
         text: null,
         textMasked: false,
-        textCharLen: 0,
+        textCharLen: null,
         textStyle: null,
         inputState: null,
         scrollContent: null,
@@ -386,249 +878,378 @@ function applyOpToMirror(mirror, op, seq, batch) {
         placeholder: null,
         createdSeq: seq,
         lastChangeSeq: seq,
-        lastChangeBatch: batch,
       });
+      if (!mirror.treeOrder.includes(op.id)) mirror.treeOrder.push(op.id);
       break;
     }
     case "insert": {
       const child = mirror.nodes.get(op.child);
-      if (child && child.parent != null) {
+      if (child?.parent != null) {
         const oldP = mirror.nodes.get(child.parent);
         if (oldP) oldP.children = oldP.children.filter((c) => c !== op.child);
       }
-      const parent = mirror.nodes.get(op.parent);
-      if (parent) {
-        parent.children = parent.children.filter((c) => c !== op.child);
+      const p = mirror.nodes.get(op.parent);
+      if (p) {
+        p.children = p.children.filter((c) => c !== op.child);
         if (op.before != null) {
-          const idx = parent.children.indexOf(op.before);
-          if (idx >= 0) parent.children.splice(idx, 0, op.child);
-          else parent.children.push(op.child);
+          const idx = p.children.indexOf(op.before);
+          if (idx >= 0) p.children.splice(idx, 0, op.child);
+          else p.children.push(op.child);
         } else {
-          parent.children.push(op.child);
+          p.children.push(op.child);
         }
-        parent.lastChangeSeq = seq;
-        parent.lastChangeBatch = batch;
+        p.lastChangeSeq = seq;
       }
       if (child) {
         child.parent = op.parent;
         child.lastChangeSeq = seq;
-        child.lastChangeBatch = batch;
       }
       break;
     }
     case "remove": {
-      const node = mirror.nodes.get(op.id);
-      if (node && node.parent != null) {
-        const p = mirror.nodes.get(node.parent);
-        if (p) {
-          p.children = p.children.filter((c) => c !== op.id);
-          p.lastChangeSeq = seq;
-          p.lastChangeBatch = batch;
-        }
-      }
-      if (node) {
-        node.parent = null;
-        node.lastChangeSeq = seq;
-        node.lastChangeBatch = batch;
+      const n = mirror.nodes.get(op.id);
+      if (n?.parent != null) {
+        const p = mirror.nodes.get(n.parent);
+        if (p) p.children = p.children.filter((c) => c !== op.id);
+        n.parent = null;
+        n.lastChangeSeq = seq;
       }
       break;
     }
     case "delete": {
-      const removed = mirror.nodes.get(op.id);
-      if (removed) {
-        if (removed.parent != null) {
-          const p = mirror.nodes.get(removed.parent);
+      const n = mirror.nodes.get(op.id);
+      if (n) {
+        if (n.parent != null) {
+          const p = mirror.nodes.get(n.parent);
           if (p) p.children = p.children.filter((c) => c !== op.id);
         }
-        for (const cid of removed.children) {
-          const cn = mirror.nodes.get(cid);
-          if (cn && cn.parent === op.id) cn.parent = null;
+        for (const cid of n.children) {
+          const c = mirror.nodes.get(cid);
+          if (c && c.parent === op.id) c.parent = null;
         }
         mirror.nodes.delete(op.id);
       }
-      mirror.treeOrder = mirror.treeOrder.filter((n) => n !== op.id);
+      mirror.treeOrder = mirror.treeOrder.filter((id) => id !== op.id);
       break;
     }
     case "frame": {
-      const node = mirror.nodes.get(op.id);
-      if (node) {
-        node.frame = [op.x, op.y, op.w, op.h];
-        node.frameFrom = null;
-        node.lastChangeSeq = seq;
-        node.lastChangeBatch = batch;
+      const n = mirror.nodes.get(op.id);
+      if (n) {
+        n.frame = [op.x, op.y, op.w, op.h];
+        n.lastChangeSeq = seq;
       }
-      break;
-    }
-    case "frame_from": {
-      const node = mirror.nodes.get(op.id);
-      if (node) {
-        node.frameFrom = {
-          from: op.from,
-          rates: [...op.rates],
-          side: op.side ?? null,
-        };
-        node.lastChangeSeq = seq;
-        node.lastChangeBatch = batch;
-      }
-      break;
-    }
-    case "frame_content": {
-      const node = mirror.nodes.get(op.id);
-      if (node) {
-        node.frameContent = { resize: op.resize, w: op.w, h: op.h };
-        node.lastChangeSeq = seq;
-        node.lastChangeBatch = batch;
-      }
-      break;
-    }
-    case "overflow": {
-      const node = mirror.nodes.get(op.id);
-      if (node) {
-        node.overflowExtent = Array.isArray(op.extent) ? [...op.extent] : null;
-        node.lastChangeSeq = seq;
-        node.lastChangeBatch = batch;
-      }
-      break;
-    }
-    case "tree_order": {
-      mirror.treeOrder = [...op.order];
       break;
     }
     case "style": {
-      const node = mirror.nodes.get(op.id);
-      if (node) {
-        node.style = {
+      const n = mirror.nodes.get(op.id);
+      if (n) {
+        n.style = {
           bg: op.bg ?? null,
           radius: op.radius ?? 0,
           opacity: op.opacity ?? 1,
-          overflowHidden: Boolean(op.overflow_hidden),
+          overflowHidden: Boolean(op.overflow_hidden ?? op.overflowHidden),
           hidden: Boolean(op.hidden),
-          borderColor: op.border_color ?? null,
-          borderWidth: op.border_width ?? 0,
+          borderColor: op.border_color ?? op.borderColor ?? null,
+          borderWidth: op.border_width ?? op.borderWidth ?? 0,
         };
-        node.lastChangeSeq = seq;
-        node.lastChangeBatch = batch;
+        n.lastChangeSeq = seq;
       }
       break;
     }
     case "text": {
-      const node = mirror.nodes.get(op.id);
-      if (node) {
-        node.text = op.display;
-        node.textMasked = Boolean(op.masked);
-        node.textCharLen = op.char_len ?? 0;
-        node.textStyle = op.style ? { ...op.style } : null;
-        node.lastChangeSeq = seq;
-        node.lastChangeBatch = batch;
+      const n = mirror.nodes.get(op.id);
+      if (n) {
+        n.text = op.display;
+        n.textMasked = Boolean(op.masked);
+        n.textCharLen = op.char_len ?? op.charLen ?? null;
+        n.textStyle = op.style ? { ...op.style } : null;
+        n.lastChangeSeq = seq;
       }
       break;
     }
     case "input": {
-      const node = mirror.nodes.get(op.id);
-      if (node) {
-        node.inputState = {
-          len: op.len ?? 0,
-          composing: Boolean(op.composing),
+      const n = mirror.nodes.get(op.id);
+      if (n) {
+        n.inputState = {
+          redacted: Boolean(op.redacted),
           secure: Boolean(op.secure),
+          imeComposing: Boolean(op.ime_composing ?? op.imeComposing),
+          charLen: op.char_len ?? op.charLen ?? null,
+          stateBucket: null,
         };
-        node.lastChangeSeq = seq;
-        node.lastChangeBatch = batch;
+        n.lastChangeSeq = seq;
       }
       break;
     }
     case "scroll_content": {
-      const node = mirror.nodes.get(op.id);
-      if (node) {
-        node.scrollContent = [op.w, op.h];
-        node.lastChangeSeq = seq;
-        node.lastChangeBatch = batch;
+      const n = mirror.nodes.get(op.id);
+      if (n) {
+        n.scrollContent = [op.w, op.h];
+        n.lastChangeSeq = seq;
       }
       break;
     }
     case "modal": {
-      const node = mirror.nodes.get(op.id);
-      if (node) {
-        node.modalState = {
+      const n = mirror.nodes.get(op.id);
+      if (n) {
+        n.modalState = {
           presented: Boolean(op.presented),
-          animation: op.animation,
-          presentation: op.presentation,
+          animation: op.animation || "",
+          presentation: op.presentation || "",
         };
-        node.lastChangeSeq = seq;
-        node.lastChangeBatch = batch;
+        n.lastChangeSeq = seq;
       }
       break;
     }
     case "placeholder": {
-      const node = mirror.nodes.get(op.id);
-      if (node) {
-        node.placeholder = { control: op.control, reason: op.reason };
-        node.lastChangeSeq = seq;
-        node.lastChangeBatch = batch;
+      const n = mirror.nodes.get(op.id);
+      if (n) {
+        n.placeholder = { control: op.control, reason: op.reason };
+        n.lastChangeSeq = seq;
       }
       break;
     }
+    case "tree_order": {
+      mirror.treeOrder = [...(op.order || [])];
+      break;
+    }
+    default:
+      break;
   }
 }
 
-function applyEventToMirror(mirror, ev) {
-  if (ev.kind === "checkpoint") {
-    return cloneMirrorFromCheckpoint(ev.state);
+function applyEventToSurfaceMirror(mirror, ev, desc) {
+  if ((ev.surfaceId ?? 1) !== mirror.surfaceId) return mirror;
+
+  if (ev.kind === "keyframe") {
+    return cloneMirrorFromKeyframe(ev.state);
   }
   if (ev.kind === "gap") {
     mirror.corrupted = true;
-    mirror.activeGap = {
-      reason: ev.reason,
-      lost: ev.lost,
-      seq: ev.seq,
-      tUs: ev.tUs,
-    };
-    return mirror;
-  }
-  if (ev.epoch > mirror.epoch) {
-    mirror = makeEmptyMirror(mirror.root, ev.epoch, mirror.viewport);
-  }
-  if (mirror.corrupted) {
+    mirror.activeGap = { seq: ev.seq, reason: ev.reason, lost: ev.lost, tUs: ev.tUs ?? 0 };
     return mirror;
   }
 
-  if (ev.kind === "commit") {
-    for (const op of ev.ops) {
-      applyOpToMirror(mirror, op, ev.seq, ev.batch);
-    }
-    if (!mirror.unappliedBatches.includes(ev.batch) && !mirror.appliedBatches.includes(ev.batch)) {
-      mirror.unappliedBatches.push(ev.batch);
-    }
-  } else if (ev.kind === "applied") {
-    for (const b of ev.batches) {
-      mirror.unappliedBatches = mirror.unappliedBatches.filter((u) => u !== b);
-      if (!mirror.appliedBatches.includes(b)) {
-        mirror.appliedBatches.push(b);
-      }
-    }
-  } else if (ev.kind === "scroll") {
-    const node = mirror.nodes.get(ev.id);
-    if (node) {
-      node.scrollOffset = [ev.x, ev.y];
-      node.lastChangeSeq = ev.seq;
-    }
-  } else if (ev.kind === "viewport") {
-    mirror.viewport = { w: ev.w, h: ev.h, inset: [...ev.inset] };
+  const evEpoch = ev.epoch ?? 1;
+  if (evEpoch > mirror.epoch) {
+    mirror = makeEmptySurfaceMirror(desc || { surfaceId: mirror.surfaceId, root: mirror.root, viewport: mirror.viewport }, evEpoch);
+  }
+  if (mirror.corrupted) return mirror;
+
+  const seq = ev.seq;
+  if (ev.kind === "surface_lifecycle") {
+    mirror.viewport = structuredClone(ev.viewport);
     const rootNode = mirror.nodes.get(mirror.root);
     if (rootNode) {
-      rootNode.frame = [0, 0, ev.w, ev.h];
-      rootNode.lastChangeSeq = ev.seq;
+      rootNode.frame = [0, 0, ev.viewport.w, ev.viewport.h];
+      rootNode.lastChangeSeq = seq;
+    }
+    if (ev.action === "close") {
+      for (const id of [...mirror.nodes.keys()]) {
+        if (id !== mirror.root) mirror.nodes.delete(id);
+      }
+      if (rootNode) rootNode.children = [];
+      mirror.treeOrder = [mirror.root];
+      mirror.lastTouch = null;
+    }
+  } else if (ev.kind === "register_node") {
+    const nid = ev.node_id ?? ev.nodeId;
+    const gen = (ev.generation ?? 1) > 0 ? ev.generation : mirror.nextGen++;
+    mirror.nextGen = Math.max(mirror.nextGen, gen + 1);
+
+    const prev = mirror.nodes.get(nid);
+    if (prev?.parent != null) {
+      const oldP = mirror.nodes.get(prev.parent);
+      if (oldP) oldP.children = oldP.children.filter((c) => c !== nid);
+    }
+
+    const style = ev.style || {};
+    const node = {
+      id: nid,
+      gen,
+      kind: ev.view_kind ?? ev.viewKind ?? "view",
+      privacy: ev.privacy || "mask_text",
+      roleCode: ev.role_code ?? ev.roleCode ?? null,
+      testIdCode: ev.test_id_code ?? ev.testIdCode ?? null,
+      parent: ev.parent ?? null,
+      children: prev ? [...prev.children] : [],
+      frame: Array.isArray(ev.frame) ? [...ev.frame] : [0, 0, 0, 0],
+      style: {
+        bg: style.bg ?? null,
+        radius: style.radius ?? 0,
+        opacity: style.opacity ?? 1,
+        overflowHidden: Boolean(style.overflowHidden ?? style.overflow_hidden),
+        hidden: Boolean(style.hidden),
+        borderColor: style.borderColor ?? style.border_color ?? null,
+        borderWidth: style.borderWidth ?? style.border_width ?? 0,
+      },
+      pointerEvents: ev.pointer_events ?? ev.pointerEvents ?? "auto",
+      text: ev.text ? ev.text.display : null,
+      textMasked: Boolean(ev.text?.masked),
+      textCharLen: ev.text?.charLen ?? ev.text?.char_len ?? null,
+      textStyle: ev.text?.style ? { ...ev.text.style } : null,
+      inputState: prev?.inputState ?? null,
+      scrollContent: ev.scroll_content ?? ev.scrollContent ?? null,
+      scrollOffset: prev?.scrollOffset ?? [0, 0],
+      modalState: ev.modal ? { ...ev.modal } : null,
+      placeholder: ev.placeholder ? { ...ev.placeholder } : null,
+      createdSeq: seq,
+      lastChangeSeq: seq,
+    };
+    mirror.nodes.set(nid, node);
+    if (node.parent != null) {
+      const p = mirror.nodes.get(node.parent);
+      if (p && !p.children.includes(nid)) {
+        p.children.push(nid);
+        p.lastChangeSeq = seq;
+      }
+    }
+    if (!mirror.treeOrder.includes(nid)) mirror.treeOrder.push(nid);
+  } else if (ev.kind === "update_node") {
+    const nid = ev.node_id ?? ev.nodeId;
+    const node = mirror.nodes.get(nid);
+    if (node) {
+      if (Array.isArray(ev.frame)) node.frame = [...ev.frame];
+      if (ev.style) {
+        node.style = {
+          bg: ev.style.bg ?? null,
+          radius: ev.style.radius ?? 0,
+          opacity: ev.style.opacity ?? 1,
+          overflowHidden: Boolean(ev.style.overflowHidden ?? ev.style.overflow_hidden),
+          hidden: Boolean(ev.style.hidden),
+          borderColor: ev.style.borderColor ?? ev.style.border_color ?? null,
+          borderWidth: ev.style.borderWidth ?? ev.style.border_width ?? 0,
+        };
+      }
+      if (ev.text) {
+        node.text = ev.text.display;
+        node.textMasked = Boolean(ev.text.masked);
+        node.textCharLen = ev.text.charLen ?? ev.text.char_len ?? null;
+      }
+      if (ev.scroll_content || ev.scrollContent) {
+        node.scrollContent = [...(ev.scroll_content || ev.scrollContent)];
+      }
+      if (ev.modal) node.modalState = { ...ev.modal };
+      if (ev.privacy) node.privacy = ev.privacy;
+      if (ev.pointer_events || ev.pointerEvents) node.pointerEvents = ev.pointer_events || ev.pointerEvents;
+      node.lastChangeSeq = seq;
+    }
+  } else if (ev.kind === "unregister_node") {
+    const nid = ev.node_id ?? ev.nodeId;
+    const removed = mirror.nodes.get(nid);
+    if (removed) {
+      if (removed.parent != null) {
+        const p = mirror.nodes.get(removed.parent);
+        if (p) p.children = p.children.filter((c) => c !== nid);
+      }
+      for (const cid of removed.children) {
+        const c = mirror.nodes.get(cid);
+        if (c && c.parent === nid) c.parent = null;
+      }
+      mirror.nodes.delete(nid);
+    }
+    mirror.treeOrder = mirror.treeOrder.filter((id) => id !== nid);
+  } else if (ev.kind === "viewport_insets") {
+    mirror.viewport = structuredClone(ev.viewport);
+    const rootNode = mirror.nodes.get(mirror.root);
+    if (rootNode) {
+      rootNode.frame = [0, 0, ev.viewport.w, ev.viewport.h];
+      rootNode.lastChangeSeq = seq;
+    }
+  } else if (ev.kind === "scroll") {
+    const nid = ev.node_id ?? ev.nodeId;
+    const node = mirror.nodes.get(nid);
+    if (node) {
+      node.scrollOffset = [...(ev.offset || [0, 0])];
+      if (ev.content_size || ev.contentSize) {
+        node.scrollContent = [...(ev.content_size || ev.contentSize)];
+      }
+      node.lastChangeSeq = seq;
+    }
+  } else if (ev.kind === "touch") {
+    if (ev.phase === "start") {
+      mirror.lastTouch = {
+        seq,
+        tUs: ev.tUs ?? null,
+        x: ev.x,
+        y: ev.y,
+        target: ev.target ?? null,
+        targetResolution: ev.target_resolution ?? ev.targetResolution ?? "unknown",
+        masked: Boolean(ev.masked),
+        activatedHandler: null,
+        suppressedReason: null,
+      };
+    }
+  } else if (ev.kind === "activation") {
+    if (mirror.lastTouch) {
+      mirror.lastTouch.activatedHandler = ev.handler_node ?? ev.handlerNode ?? null;
+      if (ev.suppressed_reason || ev.suppressedReason) {
+        mirror.lastTouch.suppressedReason = ev.suppressed_reason || ev.suppressedReason;
+      }
+    }
+  } else if (ev.kind === "input_state") {
+    const nid = ev.node_id ?? ev.nodeId;
+    const node = mirror.nodes.get(nid);
+    if (node) {
+      node.inputState = {
+        redacted: Boolean(ev.redacted),
+        secure: Boolean(ev.secure),
+        imeComposing: Boolean(ev.ime_composing ?? ev.imeComposing),
+        charLen: ev.char_len ?? ev.charLen ?? null,
+        stateBucket: ev.state_bucket ?? ev.stateBucket ?? null,
+      };
+      node.lastChangeSeq = seq;
+    }
+  } else if (ev.kind === "native_snapshot") {
+    mirror.viewport = structuredClone(ev.viewport);
+    mirror.nativeSnapshot = {
+      snapshotId: ev.snapshot_id ?? ev.snapshotId,
+      seq,
+      capturedAtUs: ev.captured_at_us ?? ev.capturedAtUs ?? ev.tUs ?? null,
+      partial: Boolean(ev.partial),
+      partialReason: ev.partial_reason ?? ev.partialReason ?? null,
+      nodes: structuredClone(ev.nodes || []),
+    };
+  } else if (ev.kind === "trace_batch") {
+    for (const op of ev.ops || []) {
+      applyOpToSurfaceMirror(mirror, op, seq);
     }
   }
   return mirror;
 }
 
 export class ReplayEngine {
-  constructor(trace, byteLength = null, limits = DEFAULT_IMPORT_LIMITS) {
-    this.validation = validateTrace(trace, byteLength, limits);
+  constructor(rawTrace, byteLength = null, limits = DEFAULT_IMPORT_LIMITS) {
+    const { trace, report } = validateTrace(rawTrace, byteLength, limits);
+    this.validation = report;
     this.trace = trace;
     this.events = trace.events;
-    this.startUs = trace.timeRange?.startUs ?? (this.events[0]?.tUs ?? 0);
-    this.endUs = trace.timeRange?.endUs ?? (this.events[this.events.length - 1]?.tUs ?? this.startUs);
+
+    this.surfaceDescriptors = new Map();
+    for (const [k, desc] of Object.entries(trace.surfaces || {})) {
+      this.surfaceDescriptors.set(Number(k), desc);
+    }
+    if (this.surfaceDescriptors.size === 0) {
+      this.surfaceDescriptors.set(1, {
+        surfaceId: 1,
+        windowInstance: 1,
+        spaceId: 1,
+        root: 0,
+        kind: "main_window",
+        labelCode: "main",
+        viewport: { w: 390, h: 844, insets: { safeArea: [0, 0, 0, 0], keyboard: [0, 0, 0, 0] }, scaleFactor: 1 },
+      });
+    }
+    this.surfaceIds = [...this.surfaceDescriptors.keys()].sort((a, b) => a - b);
+
+    // Assign synthetic display clock for pure-ordinal L3 trace imports so timeline scrubbing works smoothly
+    this.isOrdinalOnly = this.events.length > 0 && this.events.every((e) => e.timeKind === "ordinal");
+    this.eventDisplayUs = this.events.map((e, idx) =>
+      e.tUs != null ? e.tUs : idx * 500_000
+    );
+
+    this.startUs = this.eventDisplayUs[0] ?? 0;
+    this.endUs = this.eventDisplayUs[this.eventDisplayUs.length - 1] ?? this.startUs;
     this.durationUs = Math.max(1, this.endUs - this.startUs);
 
     this.markDict = new Map();
@@ -640,150 +1261,76 @@ export class ReplayEngine {
   }
 
   _buildIndices() {
-    this.checkpoints = [];
+    this.keyframesBySurface = new Map();
     this.bookmarks = [];
-    this.commitIndices = [];
+    this.structuralIndices = [];
     this.gapRanges = [];
-    this.batchStatus = new Map();
     this.requestThreads = new Map();
-    // Lifecycle history keyed strictly by (surface, epoch, id, createdSeq)
-    // so culled + remounted nodes with the same NodeId never mix history.
-    this.lifecycleHistory = new Map();
+    this.sourcesPresent = new Set(this.trace.coverage?.sourcesPresent || []);
 
-    const activeCreatedSeq = new Map();
-    let activeGapStart = null;
-    let currentEpoch = this.events[0]?.epoch ?? 1;
+    const activeGapBySurface = new Map();
 
     for (let i = 0; i < this.events.length; i += 1) {
       const ev = this.events[i];
-      if (ev.epoch > currentEpoch) {
-        if (activeGapStart) {
-          this.gapRanges.push({
-            ...activeGapStart,
-            endIdx: i - 1,
-            endUs: this.events[i - 1].tUs,
-            nextRecoveryIdx: i,
-          });
-          activeGapStart = null;
-        }
-        currentEpoch = ev.epoch;
-        activeCreatedSeq.clear();
+      const sid = ev.surfaceId ?? 1;
+      const tUs = this.eventDisplayUs[i];
+      if (ev.source) this.sourcesPresent.add(ev.source);
+
+      if (ev.kind === "keyframe") {
+        if (!this.keyframesBySurface.has(sid)) this.keyframesBySurface.set(sid, []);
+        this.keyframesBySurface.get(sid).push({ idx: i, seq: ev.seq, tUs, epoch: ev.epoch ?? 1 });
       }
-
-      if (ev.kind === "checkpoint") {
-        this.checkpoints.push({ idx: i, seq: ev.seq, tUs: ev.tUs, epoch: ev.epoch });
-        // Sync active createdSeq map from checkpoint
-        activeCreatedSeq.clear();
-        for (const [k, n] of Object.entries(ev.state?.nodes || {})) {
-          activeCreatedSeq.set(Number(k), n.createdSeq ?? 0);
-        }
-      } else if (ev.kind === "commit") {
-        this.commitIndices.push(i);
-        this.batchStatus.set(ev.batch, {
-          batch: ev.batch,
-          commitIdx: i,
-          commitSeq: ev.seq,
-          commitUs: ev.tUs,
-          appliedIdx: null,
-          appliedSeq: null,
-          appliedUs: null,
-        });
-
-        for (const op of ev.ops) {
-          const targetId = op.id ?? op.child;
-          if (op.op === "create") {
-            activeCreatedSeq.set(op.id, ev.seq);
-            const key = lifecycleKey(ev.surface, ev.epoch, op.id, ev.seq);
-            this.lifecycleHistory.set(key, {
-              key,
-              surface: ev.surface,
-              epoch: ev.epoch,
-              id: op.id,
-              createdSeq: ev.seq,
-              gen: op.gen ?? 0,
-              kind: op.kind,
-              events: [{ type: "create", idx: i, seq: ev.seq, tUs: ev.tUs, batch: ev.batch }],
-            });
-          } else if (targetId != null) {
-            const cseq = activeCreatedSeq.get(targetId) ?? 0;
-            const key = lifecycleKey(ev.surface, ev.epoch, targetId, cseq);
-            let hist = this.lifecycleHistory.get(key);
-            if (!hist) {
-              hist = {
-                key,
-                surface: ev.surface,
-                epoch: ev.epoch,
-                id: targetId,
-                createdSeq: cseq,
-                gen: 0,
-                kind: targetId === this.trace.root ? "root" : "view",
-                events: [],
-              };
-              this.lifecycleHistory.set(key, hist);
-            }
-            const type =
-              op.op === "remove" ? "remove" : op.op === "delete" ? "delete" : "modify";
-            const last = hist.events[hist.events.length - 1];
-            if (!last || last.idx !== i || last.type !== type) {
-              hist.events.push({ type, op: op.op, idx: i, seq: ev.seq, tUs: ev.tUs, batch: ev.batch });
-            }
-            if (op.op === "delete") {
-              activeCreatedSeq.delete(targetId);
-            }
-          }
-        }
-      } else if (ev.kind === "applied") {
-        for (const b of ev.batches) {
-          const info = this.batchStatus.get(b);
-          if (info && info.appliedIdx == null) {
-            info.appliedIdx = i;
-            info.appliedSeq = ev.seq;
-            info.appliedUs = ev.tUs;
-          }
-        }
-      } else if (ev.kind === "mark") {
+      if (
+        ev.kind === "register_node" ||
+        ev.kind === "update_node" ||
+        ev.kind === "unregister_node" ||
+        ev.kind === "trace_batch" ||
+        ev.kind === "native_snapshot" ||
+        ev.kind === "surface_lifecycle"
+      ) {
+        this.structuralIndices.push(i);
+      }
+      if (ev.kind === "mark") {
         if (ev.code === "bookmark") {
-          this.bookmarks.push({ idx: i, seq: ev.seq, tUs: ev.tUs, request: ev.request ?? null });
+          this.bookmarks.push({ idx: i, seq: ev.seq, tUs, surfaceId: sid, request: ev.request ?? null });
         }
         if (ev.request != null) {
-          if (!this.requestThreads.has(ev.request)) {
-            this.requestThreads.set(ev.request, []);
-          }
+          if (!this.requestThreads.has(ev.request)) this.requestThreads.set(ev.request, []);
           this.requestThreads.get(ev.request).push({
             idx: i,
             seq: ev.seq,
-            tUs: ev.tUs,
+            tUs,
+            surfaceId: sid,
             namespace: ev.namespace,
             code: ev.code,
           });
         }
-      } else if (ev.kind === "gap" && !activeGapStart) {
-        activeGapStart = {
+      }
+      if (ev.kind === "gap" && !activeGapBySurface.has(sid)) {
+        activeGapBySurface.set(sid, {
+          surfaceId: sid,
           startIdx: i,
-          startUs: ev.tUs,
+          startUs: tUs,
           seq: ev.seq,
           reason: ev.reason,
           lost: ev.lost,
-        };
+        });
       }
     }
 
-    if (activeGapStart) {
-      const last = this.events[this.events.length - 1];
+    for (const g of activeGapBySurface.values()) {
+      const lastIdx = this.events.length - 1;
       this.gapRanges.push({
-        ...activeGapStart,
-        endIdx: this.events.length - 1,
-        endUs: last ? last.tUs : activeGapStart.startUs,
-        nextRecoveryIdx: null,
+        ...g,
+        endIdx: lastIdx,
+        endUs: this.eventDisplayUs[lastIdx] ?? g.startUs,
       });
     }
   }
 
   defaultStartIndex() {
-    if (this.bookmarks.length > 0) {
-      return this.bookmarks[0].idx;
-    }
-    return this.events.length > 0 ? 0 : -1;
+    if (this.bookmarks.length > 0) return this.bookmarks[0].idx;
+    return this.events.length > 0 ? this.events.length - 1 : -1;
   }
 
   indexAtTime(targetUs) {
@@ -793,7 +1340,7 @@ export class ReplayEngine {
     let best = 0;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
-      if (this.events[mid].tUs <= targetUs) {
+      if (this.eventDisplayUs[mid] <= targetUs) {
         best = mid;
         lo = mid + 1;
       } else {
@@ -803,82 +1350,76 @@ export class ReplayEngine {
     return best;
   }
 
-  // Binary search for the latest checkpoint at or before targetIdx in the same epoch.
-  _nearestCheckpoint(targetIdx) {
-    if (this.checkpoints.length === 0) return null;
-    const targetEpoch = this.events[targetIdx].epoch;
+  _nearestKeyframe(surfaceId, targetIdx) {
+    const list = this.keyframesBySurface.get(surfaceId);
+    if (!list || list.length === 0) return null;
+    // Determine target epoch for this surface at or before targetIdx
+    let targetEpoch = 1;
+    for (let i = targetIdx; i >= 0; i -= 1) {
+      if ((this.events[i].surfaceId ?? 1) === surfaceId) {
+        targetEpoch = this.events[i].epoch ?? 1;
+        break;
+      }
+    }
     let lo = 0;
-    let hi = this.checkpoints.length - 1;
+    let hi = list.length - 1;
     let best = -1;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
-      if (this.checkpoints[mid].idx <= targetIdx) {
+      if (list[mid].idx <= targetIdx) {
         best = mid;
         lo = mid + 1;
       } else {
         hi = mid - 1;
       }
     }
-    while (best >= 0 && this.checkpoints[best].epoch !== targetEpoch) {
+    while (best >= 0 && list[best].epoch !== targetEpoch) {
       best -= 1;
     }
-    return best >= 0 ? this.checkpoints[best] : null;
+    return best >= 0 ? list[best] : null;
   }
 
-  stateAtIndex(targetIdx) {
+  stateAtIndex(targetIdx, activeSurfaceId = null) {
+    const sid = activeSurfaceId != null && this.surfaceDescriptors.has(activeSurfaceId)
+      ? activeSurfaceId
+      : this.surfaceIds[0];
+    const desc = this.surfaceDescriptors.get(sid);
+
     if (this.events.length === 0 || targetIdx < 0) {
-      const empty = makeEmptyMirror(this.trace.root, 1, this.trace.viewport);
       return {
         index: -1,
         seq: 0,
         tUs: this.startUs,
-        surface: this.trace.surfaceId,
+        surfaceId: sid,
         epoch: 1,
-        mirror: empty,
-        activeTap: null,
+        mirror: makeEmptySurfaceMirror(desc, 1),
         activeMarks: [],
         recentEvent: null,
-        evidence: { committed: false, applied: false, unappliedCount: 0, displayStatus: "unknown" },
+        sourcesSeen: [...this.sourcesPresent],
       };
     }
 
     const clampedIdx = Math.max(0, Math.min(targetIdx, this.events.length - 1));
     const targetEv = this.events[clampedIdx];
-    const cp = this._nearestCheckpoint(clampedIdx);
+    const kf = this._nearestKeyframe(sid, clampedIdx);
 
     let mirror;
     let startIdx;
-    if (cp) {
-      mirror = cloneMirrorFromCheckpoint(this.events[cp.idx].state);
-      startIdx = cp.idx + 1;
+    if (kf) {
+      mirror = cloneMirrorFromKeyframe(this.events[kf.idx].state);
+      startIdx = kf.idx + 1;
     } else {
-      mirror = makeEmptyMirror(this.trace.root, targetEv.epoch, this.trace.viewport);
+      mirror = makeEmptySurfaceMirror(desc, 1);
       startIdx = 0;
     }
 
     for (let i = startIdx; i <= clampedIdx; i += 1) {
-      mirror = applyEventToMirror(mirror, this.events[i]);
-    }
-
-    // Recent tap within 450 ms window for ripple animation
-    let activeTap = null;
-    for (let i = clampedIdx; i >= 0; i -= 1) {
-      const e = this.events[i];
-      if (targetEv.tUs - e.tUs > 450_000) break;
-      if (e.kind === "tap") {
-        activeTap = {
-          x: e.x,
-          y: e.y,
-          target: e.target ?? null,
-          masked: Boolean(e.masked),
-          ageUs: targetEv.tUs - e.tUs,
-          seq: e.seq,
-        };
-        break;
+      const ev = this.events[i];
+      if ((ev.surfaceId ?? 1) === sid) {
+        mirror = applyEventToSurfaceMirror(mirror, ev, desc);
       }
     }
 
-    // All marks up to targetIdx
     const activeMarks = [];
     for (let i = 0; i <= clampedIdx; i += 1) {
       const e = this.events[i];
@@ -887,7 +1428,8 @@ export class ReplayEngine {
         activeMarks.push({
           idx: i,
           seq: e.seq,
-          tUs: e.tUs,
+          tUs: this.eventDisplayUs[i],
+          surfaceId: e.surfaceId ?? 1,
           namespace: e.namespace,
           code: e.code,
           request: e.request ?? null,
@@ -896,49 +1438,33 @@ export class ReplayEngine {
       }
     }
 
-    const committed = mirror.appliedBatches.length > 0 || mirror.unappliedBatches.length > 0;
-    const allApplied = committed && mirror.unappliedBatches.length === 0;
-
     return {
       index: clampedIdx,
       seq: targetEv.seq,
-      tUs: targetEv.tUs,
-      surface: targetEv.surface,
-      epoch: targetEv.epoch,
+      tUs: this.eventDisplayUs[clampedIdx],
+      surfaceId: sid,
+      epoch: mirror.epoch,
       mirror,
-      activeTap,
       activeMarks,
       recentEvent: targetEv,
-      evidence: {
-        committed,
-        applied: allApplied,
-        unappliedCount: mirror.unappliedBatches.length,
-        unappliedBatches: [...mirror.unappliedBatches],
-        appliedCount: mirror.appliedBatches.length,
-        // Never claim on-screen pixels were composited.
-        displayStatus: "unknown",
-      },
+      sourcesSeen: [...this.sourcesPresent],
     };
   }
 
-  stateAtTime(targetUs) {
-    return this.stateAtIndex(this.indexAtTime(targetUs));
-  }
-
-  // Forward-only full playback from index 0 to targetIdx (used as ground truth in A06 seek verification).
-  forwardStateAtIndex(targetIdx) {
+  forwardStateAtIndex(targetIdx, activeSurfaceId = null) {
+    const sid = activeSurfaceId != null && this.surfaceDescriptors.has(activeSurfaceId)
+      ? activeSurfaceId
+      : this.surfaceIds[0];
+    const desc = this.surfaceDescriptors.get(sid);
     const clampedIdx = Math.max(0, Math.min(targetIdx, this.events.length - 1));
-    let mirror = makeEmptyMirror(this.trace.root, this.events[0]?.epoch ?? 1, this.trace.viewport);
+    let mirror = makeEmptySurfaceMirror(desc, 1);
     for (let i = 0; i <= clampedIdx; i += 1) {
-      mirror = applyEventToMirror(mirror, this.events[i]);
+      const ev = this.events[i];
+      if ((ev.surfaceId ?? 1) === sid) {
+        mirror = applyEventToSurfaceMirror(mirror, ev, desc);
+      }
     }
     return mirror;
-  }
-
-  getNodeLifecycleHistory(surface, epoch, node) {
-    if (!node) return null;
-    const key = lifecycleKey(surface, epoch, node.id, node.createdSeq);
-    return this.lifecycleHistory.get(key) ?? null;
   }
 }
 
@@ -952,17 +1478,27 @@ export function intersectRect(a, b) {
   return [x1, y1, x2 - x1, y2 - y1];
 }
 
-// Computes screen coordinates, ancestor clip intersection, and visibility status for every mounted node.
+/**
+ * Computes screen coordinates, ancestor clip intersection, and explicit inset-based visibility
+ * (NO hardcoded `bottom > 120` or `id !== 10` heuristics!).
+ */
 export function computeLayout(snapshot) {
   const { mirror } = snapshot;
   const vp = mirror.viewport;
-  const [insTop, insRight, insBottom, insLeft] = vp.inset || [0, 0, 0, 0];
+  const safeArea = vp.insets?.safeArea || [0, 0, 0, 0];
+  const keyboard = vp.insets?.keyboard || [0, 0, 0, 0];
+  const effectiveBottom = effectiveBottomInset(vp.insets);
+  const keyboardActive = keyboard[2] > 0;
+  const safeTop = Math.max(safeArea[0], keyboard[0]);
+  const safeLeft = Math.max(safeArea[3], keyboard[3]);
+  const safeRight = Math.max(safeArea[1], keyboard[1]);
+
   const screenRect = [0, 0, vp.w, vp.h];
   const visibleSafeViewport = [
-    insLeft,
+    safeLeft,
     0,
-    Math.max(0, vp.w - insLeft - insRight),
-    Math.max(0, vp.h - insBottom),
+    Math.max(0, vp.w - safeLeft - safeRight),
+    Math.max(0, vp.h - effectiveBottom),
   ];
 
   const items = [];
@@ -980,15 +1516,16 @@ export function computeLayout(snapshot) {
 
     const clippedRect = intersectRect(rect, parentClip);
     const inSafeVp = intersectRect(clippedRect || rect, visibleSafeViewport);
+    const isSurfaceRoot = node.kind === "root" || node.roleCode === "surface_root";
 
     let visibility = "visible";
     if (node.style.hidden || node.style.opacity <= 0) {
       visibility = "hidden";
     } else if (!clippedRect) {
       visibility = "clipped_by_ancestor";
-    } else if (insBottom > 120 && sy + fh > vp.h - insBottom && !inSafeVp) {
+    } else if (keyboardActive && !isSurfaceRoot && sy + fh > vp.h - effectiveBottom + 0.5 && !inSafeVp) {
       visibility = "occluded_by_keyboard";
-    } else if (!inSafeVp) {
+    } else if (!inSafeVp && !isSurfaceRoot) {
       visibility = "outside_viewport";
     }
 
@@ -1000,7 +1537,8 @@ export function computeLayout(snapshot) {
       parentClip,
       clippedRect,
       visibility,
-      isKeyboardOccluded: insBottom > 120 && sy + fh > vp.h - insBottom && node.kind !== "root" && node.id !== 10,
+      isKeyboardOccluded:
+        keyboardActive && !isSurfaceRoot && sy + fh > vp.h - effectiveBottom + 0.5,
     };
     items.push(layoutEntry);
     byId.set(node.id, layoutEntry);
@@ -1022,8 +1560,78 @@ export function computeLayout(snapshot) {
     items,
     byId,
     viewport: vp,
-    keyboardInsetBottom: insBottom,
-    safeTop: insTop,
+    safeAreaBottom: safeArea[2],
+    keyboardInsetBottom: keyboard[2],
+    effectiveBottomInset: effectiveBottom,
+    safeTop,
+  };
+}
+
+/**
+ * Diagnoses transparent-overlay click-swallow incidents by comparing `lastTouch` hit target
+ * against `activatedHandler`, underlying interactive buttons at `(x, y)`, and optional
+ * L2 `nativeSnapshot` Z-order corroboration!
+ */
+export function diagnoseClickSwallow(snapshot, layout) {
+  const touch = snapshot?.mirror?.lastTouch;
+  if (!touch || touch.masked) return null;
+  if (touch.activatedHandler != null) return null; // Click actually triggered a handler
+
+  const hitId = touch.target?.nodeId ?? null;
+  const hitEntry = hitId != null ? layout.byId.get(hitId) : null;
+  if (!hitEntry) return null;
+
+  // Find interactive button/input underneath the touch point that was NOT activated
+  const underlyingButtons = layout.items.filter((it) => {
+    if (it.id === hitId) return false;
+    const n = it.node;
+    const isInteractive = n.kind === "button" || n.roleCode === "button" || n.kind === "input";
+    if (!isInteractive) return false;
+    const [x, y, w, h] = it.rect;
+    return w > 0 && h > 0 && touch.x >= x && touch.x <= x + w && touch.y >= y && touch.y <= y + h;
+  });
+
+  if (underlyingButtons.length === 0) return null;
+
+  const blockedControl = underlyingButtons[underlyingButtons.length - 1];
+  const hitIsOverlay =
+    hitEntry &&
+    (hitEntry.node.kind === "overlay" ||
+      hitEntry.node.roleCode === "overlay" ||
+      hitEntry.node.testIdCode?.includes("overlay") ||
+      hitEntry.node.style.opacity < 1);
+
+  if (!hitIsOverlay && hitId === blockedControl.id) return null;
+
+  // Check if L2 native snapshot corroborates hit target sitting above blocked control in Z-order
+  let l2Corroborated = false;
+  let l2HitZ = null;
+  let l2BlockedZ = null;
+  const snap = snapshot.mirror.nativeSnapshot;
+  if (snap && Array.isArray(snap.nodes)) {
+    const nHit = snap.nodes.find((n) => (n.linkedNodeId ?? n.linked_node_id) === hitId);
+    const nBlk = snap.nodes.find((n) => (n.linkedNodeId ?? n.linked_node_id) === blockedControl.id);
+    if (nHit && nBlk && nHit.zOrder > nBlk.zOrder) {
+      l2Corroborated = true;
+      l2HitZ = nHit.zOrder;
+      l2BlockedZ = nBlk.zOrder;
+    }
+  }
+
+  return {
+    intercepted: true,
+    x: touch.x,
+    y: touch.y,
+    hitNodeId: hitId,
+    hitTestId: hitEntry?.node?.testIdCode ?? null,
+    hitKind: hitEntry?.node?.kind ?? "unknown",
+    targetResolution: touch.targetResolution,
+    blockedNodeId: blockedControl.id,
+    blockedTestId: blockedControl.node.testIdCode ?? null,
+    blockedLabel: blockedControl.node.text ?? `#${blockedControl.id}`,
+    l2Corroborated,
+    l2HitZ,
+    l2BlockedZ,
   };
 }
 
@@ -1032,143 +1640,89 @@ export function formatSec(tUs, startUs = 0) {
   return `${sec.toFixed(2)} s`;
 }
 
-// Generates a privacy-safe diagnostic summary (zero sensitive text; only timestamps,
-// event categories, anonymous node IDs, visibility, and evidence coverage).
 export function buildDiagnosticSummary(engine, snapshot, selectedNodeId = null) {
   const { trace } = engine;
   const startUs = engine.startUs;
-  const nowStr = formatSec(snapshot.tUs, startUs);
+  const nowStr = engine.isOrdinalOnly ? `step #${snapshot.index + 1}` : formatSec(snapshot.tUs, startUs);
   const parts = [];
-  parts.push(`NSH Replay v${trace.version} | ${trace.platform} | t=${nowStr}`);
+  parts.push(`NSH Replay v${trace.version} | Surface #${snapshot.surfaceId} | ${trace.platform} | t=${nowStr}`);
 
   if (snapshot.mirror.corrupted && snapshot.mirror.activeGap) {
     const g = snapshot.mirror.activeGap;
-    parts.push(
-      `证据缺失 (${g.reason}, lost=${g.lost} ops, seq=${g.seq})，缺口后画面无法推断。`
-    );
+    parts.push(`证据缺失 (${g.reason}, lost=${g.lost}, seq=${g.seq})，缺口后停止推断。`);
   } else {
     const layout = computeLayout(snapshot);
-    const marks = snapshot.activeMarks;
-    const latestMark = marks[marks.length - 1];
-    if (latestMark) {
-      const reqStr = latestMark.request != null ? ` [req #${latestMark.request}]` : "";
+    const swallow = diagnoseClickSwallow(snapshot, layout);
+    if (swallow) {
       parts.push(
-        `${formatSec(latestMark.tUs, startUs)} 业务标记 ${latestMark.namespace}.${latestMark.code}${reqStr}`
+        `遮罩吞点击命中 #${swallow.hitNodeId} (${swallow.hitTestId || swallow.hitKind}) 拦截了 #${swallow.blockedNodeId} (${swallow.blockedTestId || swallow.blockedLabel})${swallow.l2Corroborated ? ` [L2 Z=${swallow.l2HitZ}>${swallow.l2BlockedZ} 双证]` : ""}`
       );
     }
-
-    const focusId = selectedNodeId ?? findMostRelevantNodeId(layout);
-    if (focusId != null && layout.byId.has(focusId)) {
-      const entry = layout.byId.get(focusId);
+    if (layout.keyboardInsetBottom > 0) {
+      parts.push(
+        `Insets safeArea.bottom=${Math.round(layout.safeAreaBottom)}pt keyboard=${Math.round(layout.keyboardInsetBottom)}pt effective=${Math.round(layout.effectiveBottomInset)}pt`
+      );
+    }
+    if (selectedNodeId != null && layout.byId.has(selectedNodeId)) {
+      const entry = layout.byId.get(selectedNodeId);
       const n = entry.node;
-      const visLabel =
-        entry.visibility === "clipped_by_ancestor"
-          ? "位于父容器裁剪/视口外"
-          : entry.visibility === "occluded_by_keyboard"
-            ? "被底部键盘遮挡"
-            : entry.visibility === "outside_viewport"
-              ? "位于视口外"
-              : "位于可视区域内";
-      const batchStr = n.lastChangeBatch != null ? `批次 #${n.lastChangeBatch}` : "初始挂载";
       parts.push(
-        `匿名节点 #${n.id} (${n.kind}, gen=${n.gen}, ${batchStr}) 坐标 (${Math.round(entry.rect[0])}, ${Math.round(entry.rect[1])}, ${Math.round(entry.rect[2])}×${Math.round(entry.rect[3])} pt) ${visLabel}`
+        `节点 #${n.id} (${n.kind}${n.testIdCode ? ` · ${n.testIdCode}` : ""}, gen=${n.gen}) (${Math.round(entry.rect[0])},${Math.round(entry.rect[1])},${Math.round(entry.rect[2])}×${Math.round(entry.rect[3])}pt) ${entry.visibility}`
       );
     }
-
-    if (layout.keyboardInsetBottom > 120) {
-      parts.push(`系统键盘占位 inset.bottom=${Math.round(layout.keyboardInsetBottom)} pt`);
-    }
-
-    const evState = snapshot.evidence;
-    const appliedText =
-      evState.unappliedCount > 0
-        ? `平台尚未确认批次 ${evState.unappliedBatches.map((b) => `#${b}`).join(", ")}`
-        : "平台已应用";
-    parts.push(`证据三态: 引擎已提交 · ${appliedText} · 实际显示未知`);
   }
 
-  parts.push(`完整性: ${trace.integrity.status} (gaps=${trace.integrity.gapCount})`);
+  parts.push(`来源: ${(snapshot.sourcesSeen || []).join("+")} | 完整性: ${trace.integrity.status}`);
   return parts.join(" | ");
-}
-
-function findMostRelevantNodeId(layout) {
-  // Prefer an offscreen/clipped non-root view (most likely diagnostic target), else latest changed node.
-  const offscreen = layout.items.find(
-    (it) =>
-      it.id !== 1 &&
-      (it.visibility === "clipped_by_ancestor" || it.visibility === "occluded_by_keyboard")
-  );
-  if (offscreen) return offscreen.id;
-  let best = null;
-  for (const it of layout.items) {
-    if (it.id === 1) continue;
-    if (!best || it.node.lastChangeSeq > best.node.lastChangeSeq) {
-      best = it;
-    }
-  }
-  return best?.id ?? null;
 }
 
 const TRAIL_WINDOW_US = 950_000;
 const SCROLL_TRAIL_WINDOW_US = 1_100_000;
-const TAP_RIPPLE_WINDOW_US = 600_000;
+const TAP_RIPPLE_WINDOW_US = 650_000;
 
-function smoothstep(u) {
-  const t = Math.max(0, Math.min(1, u));
-  return t * t * (3 - 2 * t);
-}
-
-/**
- * Computes smooth interpolated virtual cursor, expanding tap ripples, and fading pointer/scroll
- * trails for the current playback timestamp (works both during rAF playback and manual scrubbing).
- */
-export function computeInteractionOverlay(engine, currentIdx, playClockUs = null, layout = null) {
+export function computeInteractionOverlay(engine, currentIdx, playClockUs = null, layout = null, activeSurfaceId = null) {
   if (!engine || engine.events.length === 0 || currentIdx < 0) {
     return { cursor: null, trailSegments: [], scrollTrails: [], ripples: [] };
   }
+  const sid = activeSurfaceId ?? engine.surfaceIds[0];
   const clampedIdx = Math.max(0, Math.min(currentIdx, engine.events.length - 1));
-  const currEv = engine.events[clampedIdx];
-  const nowUs = playClockUs != null ? Math.max(currEv.tUs, playClockUs) : currEv.tUs;
-  const epoch = currEv.epoch;
+  const nowUs = playClockUs != null ? Math.max(engine.eventDisplayUs[clampedIdx], playClockUs) : engine.eventDisplayUs[clampedIdx];
 
-  // Check if current index is inside a gap range
-  const inGap = engine.gapRanges.some((g) => clampedIdx >= g.startIdx && clampedIdx <= g.endIdx);
+  const inGap = engine.gapRanges.some((g) => g.surfaceId === sid && clampedIdx >= g.startIdx && clampedIdx <= g.endIdx);
   if (inGap) {
     return { cursor: null, trailSegments: [], scrollTrails: [], ripples: [] };
   }
 
-  // 1. Collect recent pointer & tap samples up to clampedIdx (same epoch, never across a gap)
   const rawPoints = [];
   let latestAnchor = null;
   const ripples = [];
 
   for (let i = clampedIdx; i >= 0; i -= 1) {
     const e = engine.events[i];
-    if (e.epoch !== epoch || e.kind === "gap") break;
-    const ageUs = nowUs - e.tUs;
-    if (e.kind === "tap" || e.kind === "pointer") {
+    if ((e.surfaceId ?? 1) !== sid) continue;
+    if (e.kind === "gap") break;
+    const tUs = engine.eventDisplayUs[i];
+    const ageUs = nowUs - tUs;
+    if (e.kind === "touch" || e.kind === "pointer") {
       if (!latestAnchor) {
         latestAnchor = {
-          idx: i,
           x: e.x,
           y: e.y,
-          tUs: e.tUs,
+          tUs,
           ageUs,
           kind: e.kind,
-          phase: e.phase ?? "tap",
+          phase: e.phase ?? "start",
           masked: Boolean(e.masked),
-          target: e.target ?? null,
           seq: e.seq,
         };
       }
-      if (e.kind === "tap" && ageUs >= 0 && ageUs <= TAP_RIPPLE_WINDOW_US) {
+      if (e.kind === "touch" && e.phase === "start" && ageUs >= 0 && ageUs <= TAP_RIPPLE_WINDOW_US) {
         ripples.push({
           x: e.x,
           y: e.y,
           masked: Boolean(e.masked),
           ageUs,
           progress: Math.max(0, Math.min(1, ageUs / TAP_RIPPLE_WINDOW_US)),
-          target: e.target ?? null,
           seq: e.seq,
         });
       }
@@ -1176,100 +1730,53 @@ export function computeInteractionOverlay(engine, currentIdx, playClockUs = null
         rawPoints.unshift({
           x: e.x,
           y: e.y,
-          tUs: e.tUs,
+          tUs,
           ageUs,
-          kind: e.kind,
-          phase: e.phase ?? "tap",
+          phase: e.phase ?? "start",
           masked: Boolean(e.masked),
-          seq: e.seq,
         });
       }
     }
-    if (ageUs > Math.max(TRAIL_WINDOW_US, SCROLL_TRAIL_WINDOW_US) && latestAnchor) {
-      break;
-    }
+    if (ageUs > Math.max(TRAIL_WINDOW_US, SCROLL_TRAIL_WINDOW_US) && latestAnchor) break;
   }
 
-  // Build fading trail polyline segments (never bridge across masked points or long pauses)
   const trailSegments = [];
-  let currentSeg = [];
+  let seg = [];
   for (const pt of rawPoints) {
     if (pt.masked) {
-      if (currentSeg.length >= 2) trailSegments.push(currentSeg);
-      currentSeg = [];
+      if (seg.length >= 2) trailSegments.push(seg);
+      seg = [];
       continue;
     }
-    if (currentSeg.length > 0) {
-      const prev = currentSeg[currentSeg.length - 1];
-      if (pt.tUs - prev.tUs > 480_000 || pt.phase === "down") {
-        if (currentSeg.length >= 2) trailSegments.push(currentSeg);
-        currentSeg = [];
-      }
-    }
-    currentSeg.push({
-      x: pt.x,
-      y: pt.y,
-      tUs: pt.tUs,
-      phase: pt.phase,
-      alpha: Math.max(0.12, 1 - pt.ageUs / TRAIL_WINDOW_US),
-    });
+    seg.push({ x: pt.x, y: pt.y, phase: pt.phase, alpha: Math.max(0.15, 1 - pt.ageUs / TRAIL_WINDOW_US) });
   }
-  if (currentSeg.length >= 2) trailSegments.push(currentSeg);
+  if (seg.length >= 2) trailSegments.push(seg);
 
-  // 2. Smoothly interpolate cursor toward the next pointer/tap event during continuous playback
-  let cursor = null;
-  if (latestAnchor) {
-    let nextAnchor = null;
-    if (!latestAnchor.masked) {
-      for (let i = clampedIdx + 1; i < engine.events.length; i += 1) {
-        const e = engine.events[i];
-        if (e.epoch !== epoch || e.kind === "gap") break;
-        if (e.tUs - latestAnchor.tUs > 600_000) break;
-        if ((e.kind === "pointer" || e.kind === "tap") && !e.masked) {
-          nextAnchor = e;
-          break;
-        }
+  const cursor = latestAnchor
+    ? {
+        x: latestAnchor.x,
+        y: latestAnchor.y,
+        masked: latestAnchor.masked,
+        ageUs: latestAnchor.ageUs,
+        active: latestAnchor.ageUs <= 2_500_000,
       }
-    }
+    : null;
 
-    let cx = latestAnchor.x;
-    let cy = latestAnchor.y;
-    if (nextAnchor && nowUs > latestAnchor.tUs && nextAnchor.tUs > latestAnchor.tUs) {
-      const u = smoothstep((nowUs - latestAnchor.tUs) / (nextAnchor.tUs - latestAnchor.tUs));
-      cx = latestAnchor.x + (nextAnchor.x - latestAnchor.x) * u;
-      cy = latestAnchor.y + (nextAnchor.y - latestAnchor.y) * u;
-      // Extend active trail tail smoothly to interpolated cursor
-      if (trailSegments.length > 0) {
-        const lastSeg = trailSegments[trailSegments.length - 1];
-        const tail = lastSeg[lastSeg.length - 1];
-        if (Math.hypot(cx - tail.x, cy - tail.y) > 1.5) {
-          lastSeg.push({ x: cx, y: cy, tUs: nowUs, phase: "move", alpha: 1 });
-        }
-      }
-    }
-
-    cursor = {
-      x: cx,
-      y: cy,
-      masked: latestAnchor.masked,
-      kind: latestAnchor.kind,
-      phase: latestAnchor.phase,
-      ageUs: latestAnchor.ageUs,
-      active: latestAnchor.ageUs <= 2_500_000,
-    };
-  }
-
-  // 3. Collect active scroll swipe trails (works even for traces without explicit pointer samples!)
+  // Scroll trails for this surface
   const scrollTrails = [];
   const scrollByNode = new Map();
   for (let i = clampedIdx; i >= 0; i -= 1) {
     const e = engine.events[i];
-    if (e.epoch !== epoch || e.kind === "gap") break;
-    const ageUs = nowUs - e.tUs;
+    if ((e.surfaceId ?? 1) !== sid) continue;
+    if (e.kind === "gap") break;
+    const tUs = engine.eventDisplayUs[i];
+    const ageUs = nowUs - tUs;
     if (ageUs > SCROLL_TRAIL_WINDOW_US) break;
     if (e.kind === "scroll") {
-      if (!scrollByNode.has(e.id)) scrollByNode.set(e.id, []);
-      scrollByNode.get(e.id).unshift({ x: e.x, y: e.y, tUs: e.tUs, ageUs, final: Boolean(e.final) });
+      const nid = e.node_id ?? e.nodeId;
+      const off = e.offset || [0, 0];
+      if (!scrollByNode.has(nid)) scrollByNode.set(nid, []);
+      scrollByNode.get(nid).unshift({ x: off[0], y: off[1], tUs, ageUs, final: Boolean(e.final) });
     }
   }
 
@@ -1277,87 +1784,38 @@ export function computeInteractionOverlay(engine, currentIdx, playClockUs = null
     const entry = layout?.byId?.get(nodeId);
     const rect = entry?.clippedRect || entry?.rect;
     if (!rect || rect[2] < 24 || rect[3] < 24) continue;
-
-    // Look for an earlier baseline scroll offset right before the window for single-sample deltas
-    let baseX = samples[0].x;
-    let baseY = samples[0].y;
-    if (samples.length === 1) {
-      baseX = 0;
-      baseY = 0;
-      for (let i = clampedIdx - 1; i >= 0; i -= 1) {
-        const e = engine.events[i];
-        if (e.epoch !== epoch) break;
-        if (e.kind === "scroll" && e.id === nodeId && e.tUs < samples[0].tUs) {
-          baseX = e.x;
-          baseY = e.y;
-          break;
-        }
-      }
-    }
-
+    const baseY = samples.length > 1 ? samples[0].y : 0;
     const last = samples[samples.length - 1];
     const dy = last.y - baseY;
-    const dx = last.x - baseX;
-    if (Math.abs(dy) < 2 && Math.abs(dx) < 2) continue;
+    if (Math.abs(dy) < 2) continue;
 
-    const anchorX = Math.max(
-      rect[0] + 28,
-      Math.min(rect[0] + rect[2] - 28, rect[0] + rect[2] * 0.78)
-    );
+    const anchorX = Math.max(rect[0] + 28, Math.min(rect[0] + rect[2] - 28, rect[0] + rect[2] * 0.78));
     const midY = rect[1] + rect[3] * 0.52;
     const span = Math.max(46, Math.min(rect[3] * 0.42, Math.abs(dy) * 0.55 + 36));
-    // Scrolling down into deeper content (dy > 0) corresponds to an upward swipe gesture
     const dir = dy >= 0 ? -1 : 1;
-    const startY = Math.max(rect[1] + 22, Math.min(rect[1] + rect[3] - 22, midY - dir * span * 0.5));
-    const endY = Math.max(rect[1] + 22, Math.min(rect[1] + rect[3] - 22, midY + dir * span * 0.5));
-    const fade = Math.max(0.25, 1 - last.ageUs / SCROLL_TRAIL_WINDOW_US);
-
     scrollTrails.push({
       nodeId,
       x1: anchorX,
-      y1: startY,
+      y1: Math.max(rect[1] + 22, Math.min(rect[1] + rect[3] - 22, midY - dir * span * 0.5)),
       x2: anchorX,
-      y2: endY,
+      y2: Math.max(rect[1] + 22, Math.min(rect[1] + rect[3] - 22, midY + dir * span * 0.5)),
       fromY: Math.round(baseY),
       toY: Math.round(last.y),
-      deltaY: Math.round(dy),
-      deltaX: Math.round(dx),
       direction: dy >= 0 ? "down" : "up",
-      alpha: fade,
+      alpha: Math.max(0.25, 1 - last.ageUs / SCROLL_TRAIL_WINDOW_US),
       final: last.final,
     });
-
-    // If no explicit recent pointer sample exists, synthesize cursor at the scroll trail head
-    if (!cursor || cursor.ageUs > last.ageUs + 250_000) {
-      cursor = {
-        x: anchorX,
-        y: endY,
-        masked: false,
-        kind: "scroll",
-        phase: "scroll",
-        ageUs: last.ageUs,
-        active: true,
-      };
-    }
   }
 
   return { cursor, trailSegments, scrollTrails, ripples };
 }
 
-/**
- * Builds the collapsible DFS UI node tree outline for the current frame, with quick filter pills
- * (`all`, `offscreen`, `masked`, `modal_scroll`) and keyword/#id filtering.
- */
 export function buildTreeOutline(snapshot, layout, options = {}) {
   const filter = options.filter || "all";
   const query = (options.query || "").trim().toLowerCase();
   if (!snapshot?.mirror || !layout) {
     return { rows: [], counts: { all: 0, offscreen: 0, masked: 0, modal_scroll: 0 }, matchCount: 0 };
   }
-
-  const unappliedSet = new Set(snapshot.evidence?.unappliedBatches || []);
-  const orderIndex = new Map();
-  (snapshot.mirror.treeOrder || []).forEach((id, i) => orderIndex.set(id, i));
 
   const counts = { all: 0, offscreen: 0, masked: 0, modal_scroll: 0 };
   const allRows = [];
@@ -1372,17 +1830,16 @@ export function buildTreeOutline(snapshot, layout, options = {}) {
     const isMasked =
       n.privacy === "mask_subtree" ||
       Boolean(n.textMasked) ||
-      n.placeholder?.control === "sensitive_subtree";
-    const isModal = n.kind === "modal" || Boolean(n.modalState?.presented);
+      Boolean(n.inputState?.redacted || n.inputState?.secure);
+    const isModal = n.kind === "modal" || n.kind === "overlay" || Boolean(n.modalState?.presented);
     const isScroll = n.kind === "scroll" || n.scrollContent != null;
-    const isUnapplied = n.lastChangeBatch != null && unappliedSet.has(n.lastChangeBatch);
 
     const badges = [];
     if (isOffscreen) badges.push({ key: "offscreen", label: "视口外", tone: "amber" });
-    if (isMasked) badges.push({ key: "masked", label: "已遮罩", tone: "purple" });
-    if (isModal) badges.push({ key: "modal", label: "模态", tone: "purple" });
+    if (n.kind === "overlay") badges.push({ key: "overlay", label: "遮罩", tone: "red" });
+    if (n.inputState?.secure) badges.push({ key: "secure", label: "REDACTED", tone: "purple" });
+    else if (isMasked) badges.push({ key: "masked", label: "已遮罩", tone: "purple" });
     if (isScroll) badges.push({ key: "scroll", label: "滚动", tone: "accent" });
-    if (isUnapplied) badges.push({ key: "unapplied", label: "未确认", tone: "amber" });
 
     counts.all += 1;
     if (isOffscreen) counts.offscreen += 1;
@@ -1397,15 +1854,7 @@ export function buildTreeOutline(snapshot, layout, options = {}) {
 
     let queryMatch = true;
     if (query) {
-      const hay = [
-        `#${n.id}`,
-        String(n.id),
-        n.kind,
-        n.privacy,
-        n.text || "",
-        n.placeholder?.control || "",
-        ...badges.map((b) => b.label),
-      ]
+      const hay = [`#${n.id}`, String(n.id), n.kind, n.testIdCode || "", n.roleCode || "", n.text || "", ...badges.map((b) => b.label)]
         .join(" ")
         .toLowerCase();
       queryMatch = hay.includes(query);
@@ -1416,21 +1865,18 @@ export function buildTreeOutline(snapshot, layout, options = {}) {
       parentId: n.parent ?? null,
       depth: item.depth,
       kind: n.kind,
+      testIdCode: n.testIdCode,
       privacy: n.privacy,
       rect: item.rect,
-      frame: n.frame,
       visibility: item.visibility,
       text: n.text,
-      textMasked: Boolean(n.textMasked),
       hasChildren: Array.isArray(n.children) && n.children.length > 0,
       childrenIds: Array.isArray(n.children) ? [...n.children] : [],
-      treeOrderPos: orderIndex.has(n.id) ? orderIndex.get(n.id) : null,
       badges,
       isOffscreen,
       isMasked,
       isModal,
       isScroll,
-      isUnapplied,
       matched: filterMatch && queryMatch,
       contextOnly: false,
     };
@@ -1438,12 +1884,10 @@ export function buildTreeOutline(snapshot, layout, options = {}) {
     byId.set(n.id, row);
   }
 
-  const filteringActive = filter !== "all" || query.length > 0;
-  if (!filteringActive) {
+  if (filter === "all" && !query) {
     return { rows: allRows, counts, matchCount: allRows.length };
   }
 
-  // Keep matched rows plus their ancestor chain so the tree hierarchy remains intact
   const keepIds = new Set();
   let matchCount = 0;
   for (const row of allRows) {
@@ -1459,23 +1903,13 @@ export function buildTreeOutline(snapshot, layout, options = {}) {
       }
     }
   }
-
-  const filteredRows = [];
-  for (const row of allRows) {
-    if (keepIds.has(row.id)) {
-      filteredRows.push({
-        ...row,
-        contextOnly: !row.matched,
-      });
-    }
-  }
-  return { rows: filteredRows, counts, matchCount };
+  return {
+    rows: allRows.filter((r) => keepIds.has(r.id)).map((r) => ({ ...r, contextOnly: !r.matched })),
+    counts,
+    matchCount,
+  };
 }
 
-/**
- * Generates a self-contained, 100% offline single-file `.html` replay bundle for a single redacted
- * trace session while preserving the strict zero-network CSP.
- */
 export function buildStandaloneReplayHtml({
   sessionLabel,
   trace,
@@ -1485,29 +1919,18 @@ export function buildStandaloneReplayHtml({
   runtimeJs,
   theme = "light",
 }) {
-  // Strictly re-validate the trace before packaging
-  validateTrace(trace);
-  const safeTrace = JSON.parse(JSON.stringify(trace));
+  const { trace: safeV3 } = validateTrace(trace);
+  const safeTrace = JSON.parse(JSON.stringify(safeV3));
   const payload = [
     {
       key: "exported-session",
-      label: sessionLabel || safeTrace.title || safeTrace.sessionId || "NSH Replay Session",
+      label: sessionLabel || safeTrace.title || safeTrace.sessionId || "NSH Replay v3 Session",
       trace: safeTrace,
-      formatMeta: formatMeta
-        ? {
-            format: formatMeta.format || "standalone.html",
-            compressedBytes: formatMeta.compressedBytes ?? null,
-            uncompressedBytes: formatMeta.uncompressedBytes ?? null,
-            ratio: formatMeta.ratio ?? null,
-            savingsPct: formatMeta.savingsPct ?? null,
-            decodeMs: formatMeta.decodeMs ?? null,
-            crc32Hex: formatMeta.crc32Hex ?? null,
-          }
-        : null,
+      formatMeta,
     },
   ];
   const safeJson = JSON.stringify(payload).replace(/<\//g, "<\\/");
-  const safeTitle = String(safeTrace.title || "NSH Replay").replace(/[<>&"]/g, "");
+  const safeTitle = String(safeTrace.title || "NSH Replay v3.0").replace(/[<>&"]/g, "");
   const safeTheme = theme === "dark" ? "dark" : "light";
   const safeCss = String(cssText || "").replace(/<\/style/gi, "<\\/style");
   const safeRuntimeJs = String(runtimeJs || "").replace(/<\/script/gi, "<\\/script");
@@ -1521,7 +1944,7 @@ export function buildStandaloneReplayHtml({
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; font-src 'none';" />
-  <title>NSH Replay · ${safeTitle}</title>
+  <title>NSH Replay v3 · ${safeTitle}</title>
   <style id="nsh-replay-style">${safeCss}${closeStyle}
 </head>
 <body>

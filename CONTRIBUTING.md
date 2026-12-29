@@ -1,86 +1,46 @@
-# Contributing to nsh-replay
+# Contributing to `nsh-replay`
 
-Thanks for your interest in contributing to [`GrinZero/nsh-replay`](https://github.com/GrinZero/nsh-replay) (MIT License)! This guide covers local development, repository layout, test verification, and maintaining the optional macOS observer patch.
-
-## Prerequisites
-
-- **Rust** (stable toolchain, Edition 2024)
-- **Node.js 22+** (uses built-in `node:test`; no `npm install` needed to build or run engine tests)
-- **Playwright Chromium** (optional, only for running `web/tests/browser.smoke.mjs`)
+Thank you for contributing to `GrinZero/nsh-replay`! This project follows a **0-Patch v3.0 architecture** — all crates, SDKs, CLI tools, and the offline player build and pass CI with **zero modifications to upstream `longbridge/nsh`**.
 
 ## Repository Layout
 
 ```text
-nsh-replay/
-├── Cargo.toml
-├── crates/
-│   ├── nsh-replay-protocol/   # v2.0 schema, NSHR .nshrec.zst container, privacy policy, deterministic mirror & validator
-│   ├── nsh-replay-recorder/   # ObservingMountSink, bounded writer thread, gap/checkpoint/ring eviction, atomic JSON & Zstd export
-│   └── nsh-replay-demo/       # Real nsh-core::Core demo generator, .nshrec.zst converter & nsh-replay-bench stress CLI
-├── examples/
-│   └── macos-demo/            # Real macOS native AppKit + QuickJS TSX demo app
-├── patches/
-│   ├── nsh-macos-observer.patch     # Minimal opt-in PlatformObserver patch for nsh-platform-macos (5 files)
-│   └── nsh-mount-observer.patch.md  # Design reference for Core-level read-only observer integration
-├── scripts/
-│   ├── setup-patched-nsh.sh   # Isolated checkout of longbridge/nsh@6a83ed73f into .nsh-vendor/ + patch apply
-│   └── run-macos-demo.sh      # One-command macOS native demo launcher
-├── web/
-│   ├── src/                   # zstd.mjs (vendored fzstd + NSHR parser), engine.mjs, app.mjs, styles.css, template.html
-│   ├── build.mjs              # Single-file offline player builder -> nsh-replay.html
-│   └── tests/                 # engine.test.mjs (Node) & browser.smoke.mjs (Playwright Chromium)
-├── demo.nshrec.json / .zst    # Headless real nsh-core::Core diagnostic session
-├── real-macos-demo.nshrec.json / .zst  # Real macOS AppKit capture session
-├── nsh-replay.html            # Built 100% offline single-file player
-└── artifacts/                 # Visual verification screenshots
+crates/
+  nsh-replay-protocol/   # Protocol v3.0 schema, SpatialPrivacyIndex, validator, NSHR Zstd container, v2 read-only upgrade, L3 trace importer
+  nsh-replay-recorder/   # Multi-surface dynamic start/stop recorder + pluggable PlatformProbe (Noop / macOS AppKit / iOS UIKit / Windows MTA UIA slot)
+  nsh-replay-nshm/       # Zero-patch NodeRef(pub NodeId) -> u32 native module bridge contract
+  nsh-replay-demo/       # CLI (`import-trace`, `convert`, `validate`, v3 demo generator) + honest A/B/C benchmark (`nsh-replay-bench`)
+packages/
+  nsh-replay/            # Cross-platform L1 TSX SDK (`SurfaceObserverRootProps`, `useReplayTarget`, `wrapScroll`, `wrapInput`, `wrapPress`)
+examples/
+  zero-patch-chat/       # Zero-patch TSX integration example
+docs/
+  WINDOWS_ADAPTER_CONTRACT.md  # Windows MTA on-demand IUIAutomation adapter handoff spec
+web/
+  src/                   # Pure offline v3.0 player sources (`engine.mjs`, `zstd.mjs`, `app.mjs`, `styles.css`, `template.html`)
+  tests/                 # Node engine tests (`engine.test.mjs`) & headless Chromium smoke (`browser.smoke.mjs`)
+  build.mjs              # Single-file bundler producing `nsh-replay.html`
 ```
 
-## Local Verification Loop
-
-Run these commands before opening a pull request:
+## Verification Checklist Before Pushing
 
 ```sh
-# 1. Rust protocol, container, privacy, ring-buffer, and recorder tests
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-
-# 2. Regenerate demo traces and verify JSON vs Zstd benchmarks
-cargo run -p nsh-replay-demo
-
-# 2b. (Optional) Run the 5-minute release stress benchmark (hot path, heap delta, ring eviction, Zstd)
-cargo run --release -p nsh-replay-demo --bin nsh-replay-bench
-
-# 3. Rebuild the 100% offline single-file player
-node web/build.mjs
-
-# 4. Run Node engine, Zstd, trail, tree-outline, export, and 100x random seek tests
+node --test packages/nsh-replay/tests/*.test.mjs
 node --test web/tests/engine.test.mjs
+node web/build.mjs && git diff --exit-code nsh-replay.html
+```
 
-# 5. (Optional, requires Chromium) End-to-end browser verification & zero-network audit
+To run the headless Chromium visual smoke test (generates updated screenshots under `artifacts/`):
+
+```sh
 node web/tests/browser.smoke.mjs
 ```
 
-Always commit the rebuilt `nsh-replay.html` when changing files under `web/src/`. CI checks `node web/build.mjs && git diff --exit-code nsh-replay.html`.
+## Hard Privacy & Hygiene Rules
 
-## Maintaining the macOS Observer Patch
-
-`scripts/setup-patched-nsh.sh` checks out the pinned `longbridge/nsh` commit (`6a83ed73fcc82f3be54057e7eb786f47c81637b2`) into `.nsh-vendor/nsh` (gitignored) and applies `patches/nsh-macos-observer.patch`.
-
-To edit the patch cleanly:
-
-1. Run `./scripts/setup-patched-nsh.sh` (set `NSH_LOCAL_MIRROR=/path/to/local/nsh` to clone from a local mirror offline).
-2. Make minimal edits inside `.nsh-vendor/nsh`.
-3. Export the patch: `git -C .nsh-vendor/nsh diff > patches/nsh-macos-observer.patch`.
-4. Verify clean re-application and compilation:
-   ```sh
-   ./scripts/setup-patched-nsh.sh
-   cargo check --manifest-path examples/macos-demo/Cargo.toml
-   ```
-
-## Non-Negotiable Invariants
-
-Every change must preserve these guarantees:
-
-1. **Pre-channel privacy redaction**: Raw user text, input values, media URLs, and fine coordinates inside `MaskSubtree` must never cross into the recorder writer thread or trace files.
-2. **Honest three-state evidence**: Distinguish *Engine Committed*, *Platform Applied*, and *On-Screen Display Unknown*. Never infer or silently recover UI state after a structural `gap`.
-3. **100% offline player**: `nsh-replay.html` and exported `.replay.html` bundles must maintain strict CSP (`default-src 'none'; connect-src 'none'`), zero external CDN/network requests, and `textContent`-only DOM rendering.
-4. **No local personal paths**: Never commit machine-specific home directory paths or secrets.
+1. **Zero password-length leakage**: Never emit `charLen` (not even `0`) for `secure`, `masked`, `imeComposing`, or `MaskSubtree` inputs. Differential tests must prove short and long passwords produce byte-identical output.
+2. **Zero host patches**: Never add upstream NSH source patches or `.nsh-vendor` scripts to the main branch.
+3. **Zero personal paths**: Never commit personal home-directory absolute paths. CI enforces this via `git grep`.
+4. **Zero network requests in `nsh-replay.html`**: Keep `default-src 'none'; connect-src 'none'` intact.

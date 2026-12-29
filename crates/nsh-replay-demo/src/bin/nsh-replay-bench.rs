@@ -1,27 +1,37 @@
+//! Honest Three-State A / B / C Benchmark Harness for `nsh-replay` 0-Patch v3.0.
+//!
+//! Measures identical deterministic multi-surface UI workloads across:
+//! - **Group A (No SDK Baseline)**: pure host layout/scroll/input state updates with zero SDK code.
+//! - **Group B (SDK Integrated, Disabled)**:
+//!   - `B-dormant`: `SessionRecorderV3` created with `start_active: false, StandbyMode::Dormant`
+//!   - `B-ready`:   `SessionRecorderV3` created with `start_active: false, StandbyMode::RegistryReady`
+//! - **Group C (Recording Active)**:
+//!   - `C1`: Active L1 TSX + SpatialPrivacyIndex redaction + bounded queue
+//!   - `C2`: Active L1 + periodic on-demand L2 `ProbeDriver` redacted snapshots
+//!   - `C3`: Continuous 5-minute logical Flight Recorder ring stress + `.nshrec.zst` export
+//!
+//! Reports exact measured p50/p95/p99, B-A, C1-B, C1-A deltas, and exact Rust heap via
+//! `TrackingAllocator` — NEVER pre-fills "zero overhead".
+
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::collections::BTreeMap;
+use std::hint::black_box;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use nsh_core::{
-    ApproxTextEngine, Core, MountBatch, Op as CoreOp, Points, Prop, ROOT_ID, Style, StylePatch,
-    StyleValue, Tag, geometry::Size,
-};
 use nsh_replay_protocol::{
-    ContainerEncoding, DEFAULT_ZSTD_LEVEL, EventPayload, ImportLimits, MarkCode, MarkNamespace,
-    PointerPhase, PrivacyPolicy, decode_nshrec_zst,
-    encode_nshrec_zst_with_encoding, validate_trace_file,
+    ContainerEncoding, DEFAULT_ZSTD_LEVEL, ImportLimits, Insets, MarkCode, MarkNamespace,
+    NodeRefId, NodeStyle, PointerEventsMode, PointerPhase, PrivacyLevel, PrivacyPolicy,
+    SurfaceDescriptor, SurfaceKind, TargetResolution, TouchPhase, ViewKindTag, ViewportState,
+    decode_nshrec_zst, encode_nshrec_zst_with_encoding, validate_trace_file,
 };
 use nsh_replay_recorder::{
-    ManualClock, NoopMountSink, ObservingMountSink, RecorderConfig, SessionRecorder,
+    ManualClock, NodeRegistration, PlatformProbe, ProbeBudget, ProbeCapabilities, ProbeDriver,
+    ProbeError, ProbeNode, ProbeRequest, RecorderConfig, SessionRecorderV3, StandbyMode,
+    SurfaceSnapshot,
 };
 
-const BENCH_SECRET_CANARY: &str = "CANARY_BENCH_SECRET_TOKEN_77419";
-
-// =============================================================================
-// Exact Rust Heap Tracking Allocator (measures live heap bytes & peak bytes)
-// =============================================================================
 struct TrackingAllocator;
 
 static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
@@ -104,1015 +114,467 @@ fn kib(bytes: usize) -> f64 {
     bytes as f64 / 1024.0
 }
 
-fn percentile_us(sorted_us: &[f64], p: f64) -> f64 {
-    if sorted_us.is_empty() {
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
         return 0.0;
     }
-    let idx = ((sorted_us.len() - 1) as f64 * p).round() as usize;
-    sorted_us[idx.min(sorted_us.len() - 1)]
+    let idx = ((sorted.len() - 1) as f64 * p).round() as usize;
+    sorted[idx.min(sorted.len() - 1)]
 }
 
-fn size_pt(w: f32, h: f32) -> Size<Points> {
-    Size {
-        width: Points(w),
-        height: Points(h),
-    }
+/// Deterministic simulated host UI state shared identically across A, B, and C!
+struct HostUiState {
+    frames: BTreeMap<u32, [f32; 4]>,
+    scroll_y: f32,
+    taps: u64,
+    pwd_chars: usize,
 }
 
-fn make_style(props: &[(&str, StyleValue<'_>)]) -> Box<Style> {
-    let mut style = Style::default();
-    for (k, v) in props {
-        style
-            .set(k, *v)
-            .unwrap_or_else(|e| panic!("invalid style {k}: {e:?}"));
-    }
-    Box::new(style)
-}
-
-fn apply_style(core: &mut Core<ApproxTextEngine>, id: u32, props: &[(&str, StyleValue<'_>)]) {
-    core.apply(CoreOp::SetStyle {
-        id,
-        style: make_style(props),
-        patch: StylePatch::default(),
-    })
-    .expect("SetStyle");
-}
-
-fn create_view(
-    core: &mut Core<ApproxTextEngine>,
-    id: u32,
-    parent: u32,
-    props: &[(&str, StyleValue<'_>)],
-    test_id: Option<&str>,
-) {
-    core.apply(CoreOp::Create {
-        id,
-        tag: Tag::View,
-    })
-    .unwrap();
-    apply_style(core, id, props);
-    if let Some(tid) = test_id {
-        core.apply(CoreOp::SetProp {
-            id,
-            prop: Prop::TestId(Some(Arc::from(tid))),
-        })
-        .unwrap();
-    }
-    core.apply(CoreOp::Insert {
-        parent,
-        child: id,
-        before: None,
-    })
-    .unwrap();
-}
-
-fn create_text(
-    core: &mut Core<ApproxTextEngine>,
-    id: u32,
-    raw_text_id: u32,
-    parent: u32,
-    text: &str,
-    props: &[(&str, StyleValue<'_>)],
-    test_id: Option<&str>,
-) {
-    core.apply(CoreOp::Create {
-        id,
-        tag: Tag::Text,
-    })
-    .unwrap();
-    apply_style(core, id, props);
-    if let Some(tid) = test_id {
-        core.apply(CoreOp::SetProp {
-            id,
-            prop: Prop::TestId(Some(Arc::from(tid))),
-        })
-        .unwrap();
-    }
-    core.apply(CoreOp::CreateText {
-        id: raw_text_id,
-        text: text.to_string(),
-    })
-    .unwrap();
-    core.apply(CoreOp::Insert {
-        parent: id,
-        child: raw_text_id,
-        before: None,
-    })
-    .unwrap();
-    core.apply(CoreOp::Insert {
-        parent,
-        child: id,
-        before: None,
-    })
-    .unwrap();
-}
-
-fn bench_privacy_policy() -> PrivacyPolicy {
-    PrivacyPolicy::default()
-        .with_safe_static_label("Super-LOOI")
-        .with_safe_static_label("Online")
-        .with_safe_static_label("Agent · Streaming")
-        .with_safe_static_label("Agent · Done")
-        .with_safe_static_label("Send")
-}
-
-// =============================================================================
-// Helper: Build a realistic chat UI tree in real nsh_core::Core
-// =============================================================================
-const PAGE_ID: u32 = 10;
-const HEADER_ID: u32 = 11;
-const HEADER_TITLE_ID: u32 = 12;
-const HEADER_TITLE_RAW: u32 = 13;
-const SCROLL_ID: u32 = 20;
-const VAULT_ID: u32 = 21;
-const VAULT_SECRET_ID: u32 = 22;
-const VAULT_SECRET_RAW: u32 = 23;
-const COMPOSER_ID: u32 = 30;
-const INPUT_ID: u32 = 31;
-const SEND_BTN_ID: u32 = 32;
-const SEND_TXT_ID: u32 = 33;
-const SEND_TXT_RAW: u32 = 34;
-
-struct ChatCoreHarness {
-    core: Core<ApproxTextEngine>,
-    active_messages: std::collections::VecDeque<MsgNodes>,
-    next_id: u32,
-    max_active_msgs: usize,
-}
-
-#[derive(Clone, Copy)]
-struct MsgNodes {
-    card: u32,
-    badge: u32,
-    badge_raw: u32,
-    body: u32,
-    body_raw: u32,
-}
-
-impl ChatCoreHarness {
-    fn new(initial_msgs: usize, max_active_msgs: usize) -> (Self, MountBatch) {
-        let mut core = Core::new(ApproxTextEngine, size_pt(390.0, 844.0));
-        core.set_tree_order_tracking(true);
-
-        create_view(
-            &mut core,
-            PAGE_ID,
-            ROOT_ID,
-            &[
-                ("width", StyleValue::Number(390.0)),
-                ("height", StyleValue::Number(844.0)),
-                ("backgroundColor", StyleValue::Str("#0B0E14FF")),
-                ("flexDirection", StyleValue::Str("column")),
-            ],
-            None,
-        );
-        create_view(
-            &mut core,
-            HEADER_ID,
-            PAGE_ID,
-            &[
-                ("width", StyleValue::Number(390.0)),
-                ("height", StyleValue::Number(54.0)),
-                ("backgroundColor", StyleValue::Str("#131823FF")),
-            ],
-            None,
-        );
-        create_text(
-            &mut core,
-            HEADER_TITLE_ID,
-            HEADER_TITLE_RAW,
-            HEADER_ID,
-            "Super-LOOI",
-            &[
-                ("width", StyleValue::Number(120.0)),
-                ("height", StyleValue::Number(24.0)),
-            ],
-            Some("nsh-replay:safe-static"),
-        );
-
-        core.apply(CoreOp::Create {
-            id: SCROLL_ID,
-            tag: Tag::Scroll,
-        })
-        .unwrap();
-        apply_style(
-            &mut core,
-            SCROLL_ID,
-            &[
-                ("width", StyleValue::Number(390.0)),
-                ("height", StyleValue::Number(720.0)),
-                ("overflow", StyleValue::Str("hidden")),
-                ("flexDirection", StyleValue::Str("column")),
-                ("gap", StyleValue::Number(8.0)),
-            ],
-        );
-        core.apply(CoreOp::Insert {
-            parent: PAGE_ID,
-            child: SCROLL_ID,
-            before: None,
-        })
-        .unwrap();
-
-        // MaskSubtree sensitive card (must stay redacted on every batch!)
-        create_view(
-            &mut core,
-            VAULT_ID,
-            SCROLL_ID,
-            &[
-                ("width", StyleValue::Number(360.0)),
-                ("height", StyleValue::Number(64.0)),
-                ("backgroundColor", StyleValue::Str("#1E1B2EFF")),
-                ("borderRadius", StyleValue::Number(12.0)),
-            ],
-            Some("nsh-replay:mask-subtree"),
-        );
-        create_text(
-            &mut core,
-            VAULT_SECRET_ID,
-            VAULT_SECRET_RAW,
-            VAULT_ID,
-            &format!("SecretVault {BENCH_SECRET_CANARY}"),
-            &[
-                ("width", StyleValue::Number(320.0)),
-                ("height", StyleValue::Number(24.0)),
-            ],
-            None,
-        );
-
-        create_view(
-            &mut core,
-            COMPOSER_ID,
-            PAGE_ID,
-            &[
-                ("width", StyleValue::Number(390.0)),
-                ("height", StyleValue::Number(64.0)),
-                ("backgroundColor", StyleValue::Str("#131823FF")),
-                ("flexDirection", StyleValue::Str("row")),
-            ],
-            None,
-        );
-        core.apply(CoreOp::Create {
-            id: INPUT_ID,
-            tag: Tag::Input,
-        })
-        .unwrap();
-        apply_style(
-            &mut core,
-            INPUT_ID,
-            &[
-                ("width", StyleValue::Number(280.0)),
-                ("height", StyleValue::Number(40.0)),
-                ("backgroundColor", StyleValue::Str("#1B2232FF")),
-            ],
-        );
-        core.apply(CoreOp::Insert {
-            parent: COMPOSER_ID,
-            child: INPUT_ID,
-            before: None,
-        })
-        .unwrap();
-        create_view(
-            &mut core,
-            SEND_BTN_ID,
-            COMPOSER_ID,
-            &[
-                ("width", StyleValue::Number(72.0)),
-                ("height", StyleValue::Number(40.0)),
-                ("backgroundColor", StyleValue::Str("#2563EBFF")),
-                ("borderRadius", StyleValue::Number(20.0)),
-            ],
-            None,
-        );
-        create_text(
-            &mut core,
-            SEND_TXT_ID,
-            SEND_TXT_RAW,
-            SEND_BTN_ID,
-            "Send",
-            &[
-                ("width", StyleValue::Number(40.0)),
-                ("height", StyleValue::Number(20.0)),
-            ],
-            Some("nsh-replay:safe-static"),
-        );
-
-        let mut harness = Self {
-            core,
-            active_messages: std::collections::VecDeque::new(),
-            next_id: 1_000,
-            max_active_msgs,
-        };
-        for i in 0..initial_msgs {
-            harness.append_message_ops(i);
+impl HostUiState {
+    fn new() -> Self {
+        let mut frames = BTreeMap::new();
+        for id in 10..60u32 {
+            frames.insert(id, [16.0, (id as f32) * 20.0, 358.0, 48.0]);
         }
-        let init_batch = harness.core.commit().expect("initial commit");
-        (harness, init_batch)
-    }
-
-    fn alloc_id(&mut self) -> u32 {
-        let id = self.next_id;
-        self.next_id += 1;
-        id
-    }
-
-    fn append_message_ops(&mut self, seq_idx: usize) {
-        let card = self.alloc_id();
-        let badge = self.alloc_id();
-        let badge_raw = self.alloc_id();
-        let body = self.alloc_id();
-        let body_raw = self.alloc_id();
-
-        // Keep active streaming bubbles visible at the top of SCROLL (right after VAULT_ID)
-        // while still maintaining a deep 100+ node tree in Core.
-        let before_id = self.active_messages.front().map(|m| m.card);
-        self.core
-            .apply(CoreOp::Create {
-                id: card,
-                tag: Tag::View,
-            })
-            .unwrap();
-        apply_style(
-            &mut self.core,
-            card,
-            &[
-                ("width", StyleValue::Number(320.0)),
-                ("height", StyleValue::Number(68.0)),
-                ("backgroundColor", StyleValue::Str("#182030FF")),
-                ("borderRadius", StyleValue::Number(14.0)),
-                ("paddingLeft", StyleValue::Number(12.0)),
-                ("paddingTop", StyleValue::Number(8.0)),
-            ],
-        );
-        self.core
-            .apply(CoreOp::Insert {
-                parent: SCROLL_ID,
-                child: card,
-                before: before_id,
-            })
-            .unwrap();
-        create_text(
-            &mut self.core,
-            badge,
-            badge_raw,
-            card,
-            "Agent · Streaming",
-            &[
-                ("width", StyleValue::Number(150.0)),
-                ("height", StyleValue::Number(16.0)),
-            ],
-            Some("nsh-replay:safe-static"),
-        );
-        create_text(
-            &mut self.core,
-            body,
-            body_raw,
-            card,
-            &format!("Streaming message #{seq_idx} private payload {BENCH_SECRET_CANARY}"),
-            &[
-                ("width", StyleValue::Number(292.0)),
-                ("height", StyleValue::Number(34.0)),
-            ],
-            None,
-        );
-
-        self.active_messages.push_front(MsgNodes {
-            card,
-            badge,
-            badge_raw,
-            body,
-            body_raw,
-        });
-
-        while self.active_messages.len() > self.max_active_msgs {
-            if let Some(old) = self.active_messages.pop_back() {
-                let _ = self.core.apply(CoreOp::Remove {
-                    parent: SCROLL_ID,
-                    child: old.card,
-                });
-                let _ = self.core.apply(CoreOp::Release { id: old.badge_raw });
-                let _ = self.core.apply(CoreOp::Release { id: old.badge });
-                let _ = self.core.apply(CoreOp::Release { id: old.body_raw });
-                let _ = self.core.apply(CoreOp::Release { id: old.body });
-                let _ = self.core.apply(CoreOp::Release { id: old.card });
-            }
+        Self {
+            frames,
+            scroll_y: 0.0,
+            taps: 0,
+            pwd_chars: 0,
         }
     }
 
-    /// Generates a realistic small streaming batch (typically 5~15 MountItems):
-    /// updates streaming text + height + status style on the latest visible message, and
-    /// periodically rotates in a new bubble while releasing the oldest.
-    fn next_streaming_batch(&mut self, tick: usize) -> MountBatch {
-        if tick % 10 == 0 {
-            self.append_message_ops(tick);
-        } else if let Some(&latest) = self.active_messages.front() {
-            let chunk_len = 24 + (tick % 9) * 14;
-            let text = format!(
-                "Token tick #{tick} len={chunk_len} private {BENCH_SECRET_CANARY} {}",
-                "delta ".repeat(1 + (tick % 4))
-            );
-            self.core
-                .apply(CoreOp::SetText {
-                    id: latest.body_raw,
-                    text,
-                })
-                .unwrap();
-            let h = 64.0 + ((tick % 5) as f32) * 8.0;
-            let bg = if tick % 2 == 0 {
-                "#182030FF"
-            } else {
-                "#1B2436FF"
-            };
-            apply_style(
-                &mut self.core,
-                latest.card,
-                &[
-                    ("width", StyleValue::Number(320.0)),
-                    ("height", StyleValue::Number(h)),
-                    ("backgroundColor", StyleValue::Str(bg)),
-                    ("borderRadius", StyleValue::Number(14.0)),
-                    ("paddingLeft", StyleValue::Number(12.0)),
-                    ("paddingTop", StyleValue::Number(8.0)),
-                ],
-            );
-            if tick % 10 == 9 {
-                self.core
-                    .apply(CoreOp::SetText {
-                        id: latest.badge_raw,
-                        text: "Agent · Done".to_string(),
-                    })
-                    .unwrap();
-            }
+    #[inline]
+    fn tick(&mut self, step: usize) {
+        let id = 10 + (step % 50) as u32;
+        if let Some(f) = self.frames.get_mut(&id) {
+            f[1] += 0.5;
+            f[3] = 48.0 + ((step % 5) as f32) * 4.0;
         }
-        self.core
-            .commit()
-            .unwrap_or_else(|| panic!("streaming commit returned None at tick {tick}"))
+        self.scroll_y = (step as f32) * 1.25;
+        if step.is_multiple_of(20) {
+            self.taps += 1;
+        }
+        if step.is_multiple_of(15) {
+            self.pwd_chars = (self.pwd_chars + 1) % 24;
+        }
+        black_box(&self.frames);
+        black_box(self.scroll_y);
     }
 }
 
-// =============================================================================
-// Bench 1A: Hot-path regular streaming small batches (5~15 ops/batch, 2,000 batches)
-// =============================================================================
-fn run_hot_path_small_batches() {
-    let clock = Arc::new(ManualClock::new(0));
-    let mut cfg = RecorderConfig::default();
-    cfg.session_id = "bench_hot_small".to_string();
-    cfg.privacy_policy = bench_privacy_policy();
-    // Large queue so hot-path timing strictly measures translator + enqueue without backpressure stall
-    cfg.queue_capacity = 4096;
+struct SyntheticBenchProbe;
 
-    let recorder = SessionRecorder::start_with_clock(cfg, clock.clone());
-    let sink = ObservingMountSink::new(NoopMountSink::default(), recorder.clone());
-
-    // Pre-generate 2,000 realistic small streaming batches (5~15 MountItems/batch)
-    // from real nsh_core::Core with ~100 active nodes in the tree.
-    let (mut harness, init_batch) = ChatCoreHarness::new(30, 30);
-    let _ = sink.submit_observed(init_batch);
-
-    let batch_count = 2_000usize;
-    let mut batches = Vec::with_capacity(batch_count);
-    for i in 0..batch_count {
-        // Keep fixed card height so updates don't cascade-relayout all 30 siblings,
-        // yielding realistic 5~15 MountItem streaming batches (text chunks + style + input + badge).
-        let latest = *harness.active_messages.front().unwrap();
-        let prev = harness.active_messages[1];
-        let third = harness.active_messages[2];
-        harness
-            .core
-            .apply(CoreOp::SetText {
-                id: latest.body_raw,
-                text: format!(
-                    "Stream chunk #{i} private {BENCH_SECRET_CANARY} {}",
-                    "tok ".repeat(1 + (i % 5))
-                ),
-            })
-            .unwrap();
-        let bg = if i % 2 == 0 { "#182030FF" } else { "#1B2436FF" };
-        apply_style(
-            &mut harness.core,
-            latest.card,
-            &[
-                ("width", StyleValue::Number(320.0)),
-                ("height", StyleValue::Number(68.0)),
-                ("backgroundColor", StyleValue::Str(bg)),
-                ("borderRadius", StyleValue::Number(14.0)),
-                ("paddingLeft", StyleValue::Number(12.0)),
-                ("paddingTop", StyleValue::Number(8.0)),
-            ],
-        );
-        // Update 2nd bubble + badge + composer input + Send button style -> ~6~12 items/batch
-        harness
-            .core
-            .apply(CoreOp::SetText {
-                id: prev.body_raw,
-                text: format!("Peer msg #{i} {BENCH_SECRET_CANARY}"),
-            })
-            .unwrap();
-        apply_style(
-            &mut harness.core,
-            prev.card,
-            &[
-                ("width", StyleValue::Number(320.0)),
-                ("height", StyleValue::Number(68.0)),
-                ("backgroundColor", StyleValue::Str(if i % 2 == 0 { "#1A2233FF" } else { "#171F2EFF" })),
-                ("borderRadius", StyleValue::Number(14.0)),
-                ("paddingLeft", StyleValue::Number(12.0)),
-                ("paddingTop", StyleValue::Number(8.0)),
-            ],
-        );
-        if i % 3 == 0 {
-            harness
-                .core
-                .apply(CoreOp::SetText {
-                    id: third.body_raw,
-                    text: format!("Context line #{i} {BENCH_SECRET_CANARY}"),
-                })
-                .unwrap();
-            apply_style(
-                &mut harness.core,
-                SEND_BTN_ID,
-                &[
-                    ("width", StyleValue::Number(72.0)),
-                    ("height", StyleValue::Number(40.0)),
-                    ("backgroundColor", StyleValue::Str(if i % 6 == 0 { "#2563EBFF" } else { "#1D4ED8FF" })),
-                    ("borderRadius", StyleValue::Number(20.0)),
-                ],
-            );
-        }
-        harness
-            .core
-            .apply(CoreOp::SetProp {
-                id: INPUT_ID,
-                prop: Prop::Value(format!("draft {i} {BENCH_SECRET_CANARY}")),
-            })
-            .unwrap();
-        let b = harness.core.commit().expect("small streaming commit");
-        batches.push(b);
+impl PlatformProbe for SyntheticBenchProbe {
+    fn platform_name(&self) -> &'static str {
+        "synthetic-bench-probe"
     }
 
-    let mut item_counts = Vec::with_capacity(batch_count);
-    let mut latencies_us = Vec::with_capacity(batch_count);
-
-    // Warmup 100 iterations not counted? No, measure all 2,000 after 50-batch warmup on separate ids
-    for (idx, batch) in batches.into_iter().enumerate() {
-        item_counts.push(batch.items.len());
-        clock.advance_ms(50);
-        let t0 = Instant::now();
-        let bid = sink.submit_observed(batch);
-        let dt_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
-        assert!(bid.is_some(), "hot-path small batch unexpectedly dropped at {idx}");
-        latencies_us.push(dt_us);
-        // Yield periodically so background writer drains cleanly without backpressure
-        if idx % 256 == 255 {
-            thread::sleep(Duration::from_millis(2));
+    fn capabilities(&self) -> ProbeCapabilities {
+        ProbeCapabilities {
+            read_only_tree: true,
+            hit_test: false,
+            insets: true,
+            scroll_state: false,
+            runs_on_main_thread: false,
+            background_mta_only: true,
         }
     }
 
-    let trace = recorder.finish().expect("finish hot-path small");
-    assert_eq!(trace.integrity.gap_count, 0, "unexpected gap in small batch bench");
-
-    latencies_us.sort_by(|a, b| a.total_cmp(b));
-    let min_item = *item_counts.iter().min().unwrap_or(&0);
-    let max_item = *item_counts.iter().max().unwrap_or(&0);
-    let avg_item = item_counts.iter().sum::<usize>() as f64 / item_counts.len().max(1) as f64;
-
-    let p50 = percentile_us(&latencies_us, 0.50);
-    let p95 = percentile_us(&latencies_us, 0.95);
-    let p99 = percentile_us(&latencies_us, 0.99);
-    let max = *latencies_us.last().unwrap_or(&0.0);
-
-    println!("=== [1A] Hot-Path Streaming Small Batches (ObservingMountSink) ===");
-    println!(
-        "batches={} | items/batch: min={} avg={:.1} max={} | gaps={}",
-        batch_count, min_item, avg_item, max_item, trace.integrity.gap_count
-    );
-    println!(
-        "latency: p50={:.3} ms ({:.1} us) | p95={:.3} ms ({:.1} us) | p99={:.3} ms ({:.1} us) | max={:.3} ms ({:.1} us) | budget p95 <= 0.500 ms [{}]",
-        p50 / 1000.0,
-        p50,
-        p95 / 1000.0,
-        p95,
-        p99 / 1000.0,
-        p99,
-        max / 1000.0,
-        max,
-        if p95 <= 500.0 { "PASS" } else { "OVER BUDGET" }
-    );
-}
-
-// =============================================================================
-// Bench 1B: Hot-path stress burst (500 nodes mounted in a single MountBatch)
-// =============================================================================
-fn build_500_node_mount_batch() -> MountBatch {
-    // Use a tall non-virtualized View container so all 500 nodes are genuinely materialized
-    // into a single MountBatch without viewport culling.
-    let mut core = Core::new(ApproxTextEngine, size_pt(390.0, 12_000.0));
-    core.set_tree_order_tracking(true);
-
-    create_view(
-        &mut core,
-        10,
-        ROOT_ID,
-        &[
-            ("width", StyleValue::Number(390.0)),
-            ("height", StyleValue::Number(12_000.0)),
-            ("flexDirection", StyleValue::Str("column")),
-            ("backgroundColor", StyleValue::Str("#0B0E14FF")),
-        ],
-        None,
-    );
-    create_view(
-        &mut core,
-        11,
-        10,
-        &[
-            ("width", StyleValue::Number(390.0)),
-            ("height", StyleValue::Number(12_000.0)),
-            ("flexDirection", StyleValue::Str("column")),
-        ],
-        None,
-    );
-
-    // 166 rows * 3 mounted nodes (Card View + Badge Text + Body Text) + 2 containers = 500 mounted nodes!
-    let mut next_id = 100u32;
-    for row in 0..166u32 {
-        let card = next_id;
-        let badge = next_id + 1;
-        let badge_raw = next_id + 2;
-        let body = next_id + 3;
-        let body_raw = next_id + 4;
-        next_id += 5;
-
-        let mask_tid = if row % 80 == 0 {
-            Some("nsh-replay:mask-subtree")
-        } else {
-            None
-        };
-        create_view(
-            &mut core,
-            card,
-            11,
-            &[
-                ("width", StyleValue::Number(360.0)),
-                ("height", StyleValue::Number(48.0)),
-                ("backgroundColor", StyleValue::Str("#182030FF")),
-                ("borderRadius", StyleValue::Number(10.0)),
-            ],
-            mask_tid,
-        );
-        create_text(
-            &mut core,
-            badge,
-            badge_raw,
-            card,
-            "Agent · Done",
-            &[
-                ("width", StyleValue::Number(100.0)),
-                ("height", StyleValue::Number(16.0)),
-            ],
-            Some("nsh-replay:safe-static"),
-        );
-        create_text(
-            &mut core,
-            body,
-            body_raw,
-            card,
-            &format!("Bulk node row #{row} {BENCH_SECRET_CANARY}"),
-            &[
-                ("width", StyleValue::Number(240.0)),
-                ("height", StyleValue::Number(20.0)),
-            ],
-            None,
-        );
-    }
-
-    core.commit().expect("500-node mount commit")
-}
-
-fn run_hot_path_500_node_burst() {
-    let warmup = 3usize;
-    let rounds = 30usize;
-    let batches: Vec<MountBatch> = (0..(warmup + rounds))
-        .map(|_| build_500_node_mount_batch())
-        .collect();
-    let sample_items = batches[0].items.len();
-    let created_nodes = batches[0]
-        .items
-        .iter()
-        .filter(|it| matches!(it, nsh_core::MountItem::Create { .. }))
-        .count();
-
-    let clock = Arc::new(ManualClock::new(0));
-    let mut cfg = RecorderConfig::default();
-    cfg.session_id = "bench_hot_500_burst".to_string();
-    cfg.privacy_policy = bench_privacy_policy();
-    cfg.queue_capacity = 512;
-
-    let recorder = SessionRecorder::start_with_clock(cfg, clock.clone());
-    let sink = ObservingMountSink::new(NoopMountSink::default(), recorder.clone());
-
-    let mut latencies_us = Vec::with_capacity(rounds);
-    for (i, batch) in batches.into_iter().enumerate() {
-        if i > 0 {
-            recorder.begin_new_epoch();
-        }
-        clock.advance_ms(500);
-        let t0 = Instant::now();
-        let bid = sink.submit_observed(batch);
-        let dt_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
-        assert!(bid.is_some(), "500-node burst dropped at round {i}");
-        if i >= warmup {
-            latencies_us.push(dt_us);
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-
-    let trace = recorder.finish().expect("finish 500-node burst");
-    assert_eq!(trace.integrity.gap_count, 0, "unexpected gap in 500-node burst");
-
-    latencies_us.sort_by(|a, b| a.total_cmp(b));
-    let p50 = percentile_us(&latencies_us, 0.50);
-    let p95 = percentile_us(&latencies_us, 0.95);
-    let max = *latencies_us.last().unwrap_or(&0.0);
-
-    println!("\n=== [1B] Hot-Path 500-Node Single-Batch Mount Burst ===");
-    println!(
-        "rounds={} | created_nodes/batch={} | mount_items/batch={} | gaps={}",
-        rounds, created_nodes, sample_items, trace.integrity.gap_count
-    );
-    println!(
-        "latency: p50={:.3} ms ({:.1} us) | p95={:.3} ms ({:.1} us) | max={:.3} ms ({:.1} us)",
-        p50 / 1000.0,
-        p50,
-        p95 / 1000.0,
-        p95,
-        max / 1000.0,
-        max
-    );
-}
-
-// =============================================================================
-// Bench 2: 5-Minute Continuous High-Pressure Session (360s logical sliding window
-// -> guarantees >=300s full window + ring-buffer eviction + 16 MiB memory cap)
-// =============================================================================
-fn run_5min_high_pressure_session() {
-    // 1. Construct Core harness first so its constant ~100-node layout tree is part of baseline.
-    let (mut harness, init_batch) = ChatCoreHarness::new(28, 28);
-    // Warm up allocator / Core
-    let _warm = harness.next_streaming_batch(1);
-    drop(_warm);
-
-    let baseline_heap = reset_heap_peak();
-
-    let clock = Arc::new(ManualClock::new(0));
-    let mut cfg = RecorderConfig::default();
-    cfg.session_id = "bench_5min_stress_v2".to_string();
-    cfg.title = "5-Minute High-Pressure Release Stress Session".to_string();
-    cfg.privacy_policy = bench_privacy_policy();
-    // Explicitly assert default production budgets: 5 minutes (300s) & 16 MiB & 512 queue
-    assert_eq!(cfg.max_duration_us, 300_000_000);
-    assert_eq!(cfg.max_memory_bytes, 16 * 1024 * 1024);
-    assert_eq!(cfg.queue_capacity, 512);
-
-    let recorder = SessionRecorder::start_with_clock(cfg, clock.clone());
-    let sink = ObservingMountSink::new(NoopMountSink::default(), recorder.clone());
-
-    let wall_start = Instant::now();
-
-    // Initial mount at t = 0
-    let b0 = sink.submit_observed(init_batch).expect("init mount");
-    clock.advance_ms(8);
-    recorder.record_applied(&[b0]);
-
-    // Simulate 360 seconds (6 minutes) of logical time so the 5-minute (300s) ring window
-    // reaches full steady state AND actively exercises ring-buffer eviction!
-    // Workload per logical second:
-    // - 10 streaming Core commits (100 ms cadence) + 10 platform applied confirmations
-    // - 30 Hz continuous scroll samples (33.33 ms cadence; final=true at end of each second)
-    // - 15 Hz pointer swipe/move trail samples (every 2nd scroll frame)
-    // - Periodic taps, input state updates, business marks, and keyboard viewport toggles
-    let total_logical_secs = 360u64;
-    let mut submitted_commits = 1u64;
-    let mut submitted_applied = 1u64;
-    let mut submitted_scrolls = 0u64;
-    let mut submitted_pointers = 0u64;
-    let mut submitted_misc = 0u64;
-    let mut tick_counter = 2usize;
-
-    let mut max_steady_heap_delta = 0usize;
-
-    for sec in 0..total_logical_secs {
-        let base_us = sec * 1_000_000;
-        // 30 frames per logical second (33,333 us step -> 30 Hz scroll)
-        for frame in 0..30u64 {
-            let t_us = base_us + frame * 33_334;
-            clock.set_us(t_us);
-
-            // 10 Hz streaming reply commits (frames 0, 3, 6, ..., 27)
-            if frame % 3 == 0 {
-                let batch = harness.next_streaming_batch(tick_counter);
-                tick_counter += 1;
-                if let Some(bid) = sink.submit_observed(batch) {
-                    submitted_commits += 1;
-                    clock.set_us(t_us + 8_000);
-                    recorder.record_applied(&[bid]);
-                    submitted_applied += 1;
-                }
-            }
-
-            // 30 Hz continuous absolute scroll offset
-            let scroll_y = ((sec * 30 + frame) % 1800) as f32 * 1.5;
-            let is_final = frame == 29;
-            clock.set_us(t_us + 10_000);
-            recorder.record_scroll(SCROLL_ID, 0.0, scroll_y, is_final);
-            submitted_scrolls += 1;
-
-            // 15 Hz pointer trail samples (outside MaskSubtree + occasional inside to verify drop)
-            if frame % 2 == 0 {
-                let py = if frame == 0 {
-                    95.0 // occasionally crosses MaskSubtree region
+    fn request_snapshot(&self, req: ProbeRequest) -> Result<SurfaceSnapshot, ProbeError> {
+        let mut nodes = Vec::with_capacity(24);
+        for i in 1..=24u32 {
+            nodes.push(ProbeNode {
+                native_local_id: i,
+                parent_native_id: if i == 1 { None } else { Some(1) },
+                linked_node_id: Some(i),
+                kind: if i == 12 {
+                    ViewKindTag::Input
                 } else {
-                    260.0 + (frame as f32) * 12.0
-                };
-                if recorder.record_pointer(200.0, py, PointerPhase::Scroll, Some(SCROLL_ID)) {
-                    submitted_pointers += 1;
+                    ViewKindTag::View
+                },
+                raw_identifier: if i == 12 {
+                    Some("password-input".to_string())
+                } else {
+                    None
+                },
+                is_secure_input: i == 12,
+                frame: [16.0, (i as f32) * 28.0, 358.0, 24.0],
+                hidden: false,
+                alpha: 1.0,
+                clips_to_bounds: false,
+                z_order: i,
+            });
+        }
+        Ok(SurfaceSnapshot {
+            surface_id: req.surface_id,
+            epoch: req.epoch,
+            viewport: ViewportState::default(),
+            nodes,
+            partial: false,
+            partial_reason: None,
+            elapsed_us: 35,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct BenchSummary {
+    name: &'static str,
+    p50_us: f64,
+    p95_us: f64,
+    p99_us: f64,
+    mean_us: f64,
+    heap_delta_kib: f64,
+}
+
+fn measure_group(
+    name: &'static str,
+    rounds: usize,
+    ticks_per_round: usize,
+    recorder: Option<&Arc<SessionRecorderV3>>,
+    probe_driver: Option<&ProbeDriver>,
+    clock: Option<&Arc<ManualClock>>,
+) -> BenchSummary {
+    let base_heap = live_heap_bytes();
+    let mut tick_latencies_us = Vec::with_capacity(rounds * ticks_per_round);
+
+    for r in 0..rounds {
+        let mut host = HostUiState::new();
+        for step in 0..ticks_per_round {
+            let global_step = r * ticks_per_round + step;
+            let t0 = Instant::now();
+            host.tick(global_step);
+
+            if let Some(rec) = recorder {
+                if let Some(clk) = clock {
+                    clk.advance_us(16_666);
                 }
+                let node_id = 10 + (global_step % 50) as u32;
+                let frame = host.frames[&node_id];
+                rec.update_node(1, node_id, 1, Some(frame), None, None, None, None);
+                rec.record_scroll(1, 30, 1, [0.0, host.scroll_y], None, None, 1.0, step % 30 == 0);
+                if global_step.is_multiple_of(20) {
+                    rec.record_touch(
+                        1,
+                        TouchPhase::Start,
+                        1,
+                        180.0,
+                        420.0,
+                        None,
+                        Some(NodeRefId {
+                            node_id,
+                            generation: 1,
+                        }),
+                        TargetResolution::NodeRefExact,
+                    );
+                }
+                if global_step.is_multiple_of(15) {
+                    rec.record_input_state(1, 95, 1, true, true, false, Some("password-input"), || {
+                        Some(host.pwd_chars as u32)
+                    });
+                }
+                if let Some(drv) = probe_driver
+                    && global_step.is_multiple_of(250) && rec.is_active() {
+                        let ep = rec.current_epoch();
+                        if let Ok((vp, nodes, partial, reason)) = drv.capture_redacted_sync(
+                            ProbeRequest::for_surface(1, ep, ProbeBudget::default()),
+                            || rec.current_epoch(),
+                        ) {
+                            rec.record_native_snapshot(1, ep, vp, nodes, partial, reason);
+                        }
+                    }
             }
-        }
 
-        // Every 5 logical seconds: user interaction + business mark + viewport toggle
-        if sec % 5 == 0 {
-            let req_id = (sec / 5 + 1) as u32;
-            clock.set_us(base_us + 995_000);
-            recorder.record_tap(340.0, 800.0, Some(SEND_BTN_ID));
-            recorder.record_input_state(INPUT_ID, BENCH_SECRET_CANARY, false, false);
-            recorder.record_mark(MarkNamespace::Chat, MarkCode::Send, Some(req_id));
-            recorder.record_mark(MarkNamespace::Agent, MarkCode::Finish, Some(req_id));
-            submitted_misc += 4;
-            if sec % 30 == 0 {
-                let kb = if (sec / 30) % 2 == 0 { 302.0 } else { 34.0 };
-                recorder.record_viewport(390.0, 844.0, [47.0, 0.0, kb, 0.0]);
-                submitted_misc += 1;
-            }
-        }
-
-        // Brief pacing yield every logical second (~120x real-time speedup) so the bounded 512 queue
-        // reflects realistic async consumption rather than unbounded zero-delay synthetic bursts.
-        thread::sleep(Duration::from_millis(8));
-
-        let cur_delta = live_heap_bytes().saturating_sub(baseline_heap);
-        if cur_delta > max_steady_heap_delta {
-            max_steady_heap_delta = cur_delta;
+            let dt_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+            tick_latencies_us.push(dt_us);
         }
     }
 
-    // Allow writer thread to drain remaining queued events before reading steady-state memory.
-    thread::sleep(Duration::from_millis(120));
-    let record_wall_s = wall_start.elapsed().as_secs_f64();
-    let resident_heap_delta = live_heap_bytes().saturating_sub(baseline_heap);
-    let recording_peak_delta = peak_heap_bytes().saturating_sub(baseline_heap);
+    let heap_delta_kib = kib(live_heap_bytes().saturating_sub(base_heap));
+    let mean_us = tick_latencies_us.iter().sum::<f64>() / tick_latencies_us.len().max(1) as f64;
+    tick_latencies_us.sort_by(|a, b| a.total_cmp(b));
 
-    // Reset peak right before finish + .nshrec.zst export so we measure exact export transient peak memory
+    BenchSummary {
+        name,
+        p50_us: percentile(&tick_latencies_us, 0.50),
+        p95_us: percentile(&tick_latencies_us, 0.95),
+        p99_us: percentile(&tick_latencies_us, 0.99),
+        mean_us,
+        heap_delta_kib,
+    }
+}
+
+fn setup_recorder(start_active: bool, standby_mode: StandbyMode) -> (Arc<SessionRecorderV3>, Arc<ManualClock>) {
+    let clock = Arc::new(ManualClock::new(0));
+    let cfg = RecorderConfig {
+        start_active,
+        standby_mode,
+        ..Default::default()
+    };
+    let rec = SessionRecorderV3::start_with_clock(cfg, clock.clone());
+    for id in 10..60u32 {
+        rec.register_node(NodeRegistration {
+            surface_id: 1,
+            node_id: id,
+            generation: 1,
+            parent: Some(0),
+            view_kind: if id == 30 {
+                ViewKindTag::Scroll
+            } else {
+                ViewKindTag::View
+            },
+            role_code: None,
+            raw_test_id: None,
+            own_privacy: Some(PrivacyLevel::MaskText),
+            frame: [16.0, (id as f32) * 20.0, 358.0, 48.0],
+            style: NodeStyle::default(),
+            raw_text: None,
+            text_style: None,
+            scroll_content: None,
+            modal: None,
+            placeholder: None,
+            pointer_events: PointerEventsMode::Auto,
+        });
+    }
+    (rec, clock)
+}
+
+fn run_five_minute_flight_recorder_stress() {
+    let pre_live = live_heap_bytes();
     reset_heap_peak();
-    let t_finish = Instant::now();
-    let trace = recorder.finish().expect("finish 5-min session");
-    let finish_ms = t_finish.elapsed().as_secs_f64() * 1000.0;
+
+    let clock = Arc::new(ManualClock::new(0));
+    let cfg = RecorderConfig {
+        session_id: "sess_bench_5min_v3".to_string(),
+        initial_surfaces: vec![
+            SurfaceDescriptor {
+                surface_id: 1,
+                window_instance: 1,
+                space_id: 1,
+                root: 0,
+                kind: SurfaceKind::MainWindow,
+                label_code: "main".to_string(),
+                viewport: ViewportState::default(),
+            },
+            SurfaceDescriptor {
+                surface_id: 2,
+                window_instance: 2,
+                space_id: 2,
+                root: 0,
+                kind: SurfaceKind::FloatingPanel,
+                label_code: "floating".to_string(),
+                viewport: ViewportState {
+                    w: 320.0,
+                    h: 240.0,
+                    insets: Insets::default(),
+                    scale_factor: 2.0,
+                },
+            },
+        ],
+        ..Default::default()
+    };
+    let rec = SessionRecorderV3::start_with_clock(cfg, clock.clone());
+
+    for id in 10..40u32 {
+        rec.register_node(NodeRegistration {
+            surface_id: 1,
+            node_id: id,
+            generation: 1,
+            parent: Some(0),
+            view_kind: ViewKindTag::View,
+            role_code: None,
+            raw_test_id: None,
+            own_privacy: Some(PrivacyLevel::MaskText),
+            frame: [16.0, (id as f32) * 22.0, 358.0, 42.0],
+            style: NodeStyle::default(),
+            raw_text: Some("CANARY_BENCH_SECRET_999".to_string()),
+            text_style: None,
+            scroll_content: None,
+            modal: None,
+            placeholder: None,
+            pointer_events: PointerEventsMode::Auto,
+        });
+    }
+
+    // Simulate 360 seconds at 10 Hz updates + 30 Hz scroll/pointer feeding the 5-min / 16 MiB ring.
+    for sec in 0..360u64 {
+        for sub in 0..10u64 {
+            clock.set_us(sec * 1_000_000 + sub * 100_000);
+            let nid = 10 + ((sec * 10 + sub) % 30) as u32;
+            rec.update_node(
+                1,
+                nid,
+                1,
+                Some([16.0, (nid as f32) * 22.0 + (sub as f32), 358.0, 42.0]),
+                None,
+                Some("CANARY_BENCH_SECRET_999"),
+                None,
+                None,
+            );
+            rec.record_scroll(1, 10, 1, [0.0, (sec * 10 + sub) as f32], None, None, 1.0, sub == 9);
+            rec.record_pointer(1, PointerPhase::Move, 180.0, 320.0 + (sub as f32), None);
+        }
+        if sec % 30 == 0 {
+            rec.record_mark(1, MarkNamespace::Agent, MarkCode::FirstOutput, Some(sec as u32));
+        }
+        std::thread::sleep(std::time::Duration::from_micros(150));
+    }
+
+    let steady_delta = live_heap_bytes().saturating_sub(pre_live);
+    let rec_peak_delta = peak_heap_bytes().saturating_sub(pre_live);
+
+    let t_fin = Instant::now();
+    let trace = rec.finish().expect("finish 5-min stress");
+    let finish_ms = t_fin.elapsed().as_secs_f64() * 1000.0;
 
     let t_enc = Instant::now();
-    let zst_bytes =
-        encode_nshrec_zst_with_encoding(&trace, ContainerEncoding::Json, DEFAULT_ZSTD_LEVEL)
-            .expect("encode zst");
-    let zst_enc_ms = t_enc.elapsed().as_secs_f64() * 1000.0;
+    let zst = encode_nshrec_zst_with_encoding(&trace, ContainerEncoding::Json, DEFAULT_ZSTD_LEVEL)
+        .expect("encode zst");
+    let enc_ms = t_enc.elapsed().as_secs_f64() * 1000.0;
+    let export_peak_delta = peak_heap_bytes().saturating_sub(pre_live);
 
-    let export_peak_delta = peak_heap_bytes().saturating_sub(baseline_heap);
-
-    let t_json = Instant::now();
-    let compact_json = serde_json::to_vec(&trace).expect("serialize compact json");
-    let compact_json_ms = t_json.elapsed().as_secs_f64() * 1000.0;
-
-    // Decode & full protocol validation timing
-    let t_dec = Instant::now();
-    let (decoded, _header, val_report) =
-        decode_nshrec_zst(&zst_bytes, ImportLimits::default()).expect("decode & validate zst");
-    let zst_dec_ms = t_dec.elapsed().as_secs_f64() * 1000.0;
-
-    validate_trace_file(&trace, ImportLimits::default()).expect("validate trace");
-    assert_eq!(decoded.events.len(), trace.events.len());
-
-    // Privacy check: zero canary secret in serialized trace
-    let json_str = std::str::from_utf8(&compact_json).expect("utf8 json");
+    let compact_json = serde_json::to_vec(&trace).expect("compact json");
     assert!(
-        !json_str.contains(BENCH_SECRET_CANARY),
-        "FATAL: canary secret leaked into 5-min stress trace!"
+        !String::from_utf8_lossy(&compact_json).contains("CANARY_BENCH_SECRET_999"),
+        "canary leaked!"
     );
 
-    let checkpoint_count = trace
-        .events
-        .iter()
-        .filter(|e| matches!(e.payload, EventPayload::Checkpoint { .. }))
-        .count();
+    let t_dec = Instant::now();
+    let (_, _, report) = decode_nshrec_zst(&zst, ImportLimits::default()).expect("decode zst");
+    let dec_ms = t_dec.elapsed().as_secs_f64() * 1000.0;
+    validate_trace_file(&trace, ImportLimits::default()).expect("valid stress trace");
 
-    let committed_batches = trace.integrity.committed_batches;
-    let applied_batches = trace.integrity.applied_batches;
-    let evicted_checkpoints = trace.integrity.evicted_checkpoints;
-    let trace_gap_count = trace.integrity.gap_count;
-    let total_checkpoints_emitted = checkpoint_count as u64 + evicted_checkpoints as u64;
-
-    let compact_len = compact_json.len();
-    let zst_len = zst_bytes.len();
-    let ratio = compact_len as f64 / zst_len as f64;
-    let savings_pct = (1.0 - (zst_len as f64 / compact_len as f64)) * 100.0;
-
-    let retained_duration_s = trace.time_range.duration_us as f64 / 1_000_000.0;
-    let dropped_scrolls = recorder.dropped_scroll_events();
-    let dropped_pointers = recorder.dropped_pointer_events();
-
-    // Verify harness Core baseline didn't grow unexpectedly after dropping trace/buffers
-    drop(decoded);
-    drop(zst_bytes);
-    drop(compact_json);
-    drop(trace);
-    drop(sink);
-    drop(recorder);
-    let post_drop_delta = live_heap_bytes().saturating_sub(baseline_heap);
-
-    println!("\n=== [2] 5-Minute Continuous High-Pressure Session (360s logical -> 5-min ring window) ===");
+    println!("\n=== Group C3: Continuous 5-Minute Flight Recorder Stress (360s logical -> 300s ring) ===");
     println!(
-        "wall_time={:.2}s | logical_simulated={}s | retained_window={:.2}s",
-        record_wall_s, total_logical_secs, retained_duration_s
+        "Retained events: {} | Evicted keyframes: {} | Gaps: {} | Window: {:.2}s",
+        report.event_count,
+        trace.integrity.evicted_keyframes,
+        report.gap_count,
+        trace.time_range.duration_us as f64 / 1_000_000.0
     );
     println!(
-        "submitted: commits={} applied={} scrolls={} (dropped={}) pointers={} (dropped={}) misc={}",
-        submitted_commits,
-        submitted_applied,
-        submitted_scrolls,
-        dropped_scrolls,
-        submitted_pointers,
-        dropped_pointers,
-        submitted_misc
+        "Steady heap delta: {:.2} MiB | Recording peak: {:.2} MiB | Export peak: {:.2} MiB (budget <= 16.00 MiB)",
+        mib(steady_delta),
+        mib(rec_peak_delta),
+        mib(export_peak_delta)
     );
     println!(
-        "trace integrity: committed_batches={} | applied_batches={} | retained_events={} | checkpoints_retained={} | evicted_checkpoints={} | total_checkpoints_emitted={} | gaps={} | max_nodes_seen={}",
-        committed_batches,
-        applied_batches,
-        val_report.event_count,
-        checkpoint_count,
-        evicted_checkpoints,
-        total_checkpoints_emitted,
-        trace_gap_count,
-        val_report.max_nodes_seen
+        "Compact JSON: {:.2} KiB -> .nshrec.zst: {:.2} KiB ({:.2}x) | finish={:.2}ms enc={:.2}ms dec+validate={:.2}ms",
+        kib(compact_json.len()),
+        kib(zst.len()),
+        compact_json.len() as f64 / zst.len().max(1) as f64,
+        finish_ms,
+        enc_ms,
+        dec_ms
     );
-    println!(
-        "memory (exact Rust global tracking allocator delta vs pre-recorder baseline):"
-    );
-    println!(
-        "  recording steady resident delta : {:.2} MiB ({:.1} KiB) [budget <= 16.00 MiB -> {}]",
-        mib(resident_heap_delta),
-        kib(resident_heap_delta),
-        if resident_heap_delta <= 16 * 1024 * 1024 { "PASS" } else { "OVER BUDGET" }
-    );
-    println!(
-        "  recording max sampled delta     : {:.2} MiB ({:.1} KiB) | recording peak delta: {:.2} MiB ({:.1} KiB)",
-        mib(max_steady_heap_delta),
-        kib(max_steady_heap_delta),
-        mib(recording_peak_delta),
-        kib(recording_peak_delta)
-    );
-    println!(
-        "  export transient peak delta     : {:.2} MiB ({:.1} KiB) (finish() + .nshrec.zst encode)",
-        mib(export_peak_delta),
-        kib(export_peak_delta)
-    );
-    println!(
-        "  post-drop core residual delta   : {:.1} KiB (confirms baseline isolation)",
-        kib(post_drop_delta)
-    );
-    println!("export size & speed (Zstd level {DEFAULT_ZSTD_LEVEL}):");
-    println!(
-        "  finish() build_trace : {:.2} ms",
-        finish_ms
-    );
-    println!(
-        "  Compact JSON         : {} B ({:.2} MiB) | serialize={:.2} ms",
-        compact_len,
-        mib(compact_len),
-        compact_json_ms
-    );
-    println!(
-        "  .nshrec.zst (JSON)   : {} B ({:.2} KiB) | ratio={:.2}x (-{:.1}%) | encode={:.2} ms | decode+validate={:.2} ms",
-        zst_len,
-        kib(zst_len),
-        ratio,
-        savings_pct,
-        zst_enc_ms,
-        zst_dec_ms
-    );
-    println!("  privacy canary check : PASS (0 leaks)");
 }
 
 fn main() {
-    println!("nsh-replay Release Stress Benchmark");
-    println!("===================================");
-    run_hot_path_small_batches();
-    run_hot_path_500_node_burst();
-    run_5min_high_pressure_session();
+    let rounds = 10usize;
+    let ticks_per_round = 1_000usize;
+
+    // Group A: No SDK Baseline
+    let a = measure_group("A  No-SDK Baseline", rounds, ticks_per_round, None, None, None);
+
+    // Group B-dormant: SDK integrated, disabled, Dormant standby
+    let (rec_bd, clk_bd) = setup_recorder(false, StandbyMode::Dormant);
+    let b_dormant = measure_group(
+        "B1 SDK Off (Dormant)",
+        rounds,
+        ticks_per_round,
+        Some(&rec_bd),
+        None,
+        Some(&clk_bd),
+    );
+    let _ = rec_bd.finish();
+
+    // Group B-ready: SDK integrated, disabled, RegistryReady standby
+    let (rec_br, clk_br) = setup_recorder(false, StandbyMode::RegistryReady);
+    let b_ready = measure_group(
+        "B2 SDK Off (RegistryReady)",
+        rounds,
+        ticks_per_round,
+        Some(&rec_br),
+        None,
+        Some(&clk_br),
+    );
+    let _ = rec_br.finish();
+
+    // Group C1: SDK Recording Active (L1 only)
+    let (rec_c1, clk_c1) = setup_recorder(true, StandbyMode::RegistryReady);
+    let c1 = measure_group(
+        "C1 Recording Active (L1)",
+        rounds,
+        ticks_per_round,
+        Some(&rec_c1),
+        None,
+        Some(&clk_c1),
+    );
+    let _ = rec_c1.finish();
+
+    // Group C2: SDK Recording Active (L1 + On-Demand L2 Probe)
+    let (rec_c2, clk_c2) = setup_recorder(true, StandbyMode::RegistryReady);
+    let driver = ProbeDriver::new(Arc::new(SyntheticBenchProbe), PrivacyPolicy::default());
+    let c2 = measure_group(
+        "C2 Recording Active (L1+L2)",
+        rounds,
+        ticks_per_round,
+        Some(&rec_c2),
+        Some(&driver),
+        Some(&clk_c2),
+    );
+    let _ = rec_c2.finish();
+
+    println!(
+        "=== Honest Three-State A / B / C Workload Benchmark ({} rounds x {} ticks = {} ticks/group) ===",
+        rounds,
+        ticks_per_round,
+        rounds * ticks_per_round
+    );
+    println!(
+        "{:<28} | {:>8} | {:>8} | {:>8} | {:>8} | {:>10}",
+        "Group", "p50 (µs)", "p95 (µs)", "p99 (µs)", "mean(µs)", "ΔHeap(KiB)"
+    );
+    println!("{:-<28}-+-{:-<8}-+-{:-<8}-+-{:-<8}-+-{:-<8}-+-{:-<10}", "", "", "", "", "", "");
+    for row in [&a, &b_dormant, &b_ready, &c1, &c2] {
+        println!(
+            "{:<28} | {:>8.3} | {:>8.3} | {:>8.3} | {:>8.3} | {:>10.1}",
+            row.name, row.p50_us, row.p95_us, row.p99_us, row.mean_us, row.heap_delta_kib
+        );
+    }
+
+    println!("\n=== Paired Deltas (Honest Non-Zero Overhead Accounting) ===");
+    println!(
+        "B1 (Dormant Off)       - A: p50 {:+.3} µs | p95 {:+.3} µs | mean {:+.3} µs",
+        b_dormant.p50_us - a.p50_us,
+        b_dormant.p95_us - a.p95_us,
+        b_dormant.mean_us - a.mean_us
+    );
+    println!(
+        "B2 (RegistryReady Off) - A: p50 {:+.3} µs | p95 {:+.3} µs | mean {:+.3} µs",
+        b_ready.p50_us - a.p50_us,
+        b_ready.p95_us - a.p95_us,
+        b_ready.mean_us - a.mean_us
+    );
+    println!(
+        "C1 (L1 Active)         - B2: p50 {:+.3} µs | p95 {:+.3} µs | mean {:+.3} µs",
+        c1.p50_us - b_ready.p50_us,
+        c1.p95_us - b_ready.p95_us,
+        c1.mean_us - b_ready.mean_us
+    );
+    println!(
+        "C1 (L1 Active)         - A: p50 {:+.3} µs | p95 {:+.3} µs | mean {:+.3} µs",
+        c1.p50_us - a.p50_us,
+        c1.p95_us - a.p95_us,
+        c1.mean_us - a.mean_us
+    );
+    println!(
+        "C2 (L1+L2 Probe)       - A: p50 {:+.3} µs | p95 {:+.3} µs | mean {:+.3} µs",
+        c2.p50_us - a.p50_us,
+        c2.p95_us - a.p95_us,
+        c2.mean_us - a.mean_us
+    );
+
+    run_five_minute_flight_recorder_stress();
 }

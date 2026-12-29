@@ -1,7 +1,10 @@
 use thiserror::Error;
 
-use crate::schema::{PROTOCOL_MAJOR, PROTOCOL_MINOR, TraceFileV2};
-use crate::validate::{ImportLimits, ValidationError, ValidationReport, validate_trace_bytes, validate_trace_file};
+use crate::legacy_v2::{LEGACY_V2_MAJOR, TraceFileV2, upgrade_v2_to_v3};
+use crate::schema::{PROTOCOL_MAJOR, PROTOCOL_MINOR, TraceFileV3};
+use crate::validate::{
+    ImportLimits, ValidationError, ValidationReport, validate_trace_bytes, validate_trace_file,
+};
 
 pub const NSHR_MAGIC: [u8; 4] = *b"NSHR";
 pub const NSHR_HEADER_LEN: usize = 24;
@@ -50,7 +53,7 @@ impl ContainerCompression {
 
 /// Fixed 24-byte little-endian binary header for `.nshrec.zst`:
 /// - `[0..4]`  : Magic `NSHR`
-/// - `[4..6]`  : Protocol major (`u16` LE)
+/// - `[4..6]`  : Protocol major (`u16` LE, `3` for v3.0; `2` accepted read-only for legacy upgrade)
 /// - `[6..8]`  : Protocol minor (`u16` LE)
 /// - `[8]`     : Encoding (`1` = JSON UTF-8, `2` = MessagePack)
 /// - `[9]`     : Compression (`0` = none, `1` = Zstd)
@@ -136,18 +139,15 @@ pub fn parse_nshr_header(bytes: &[u8]) -> Result<NshrHeader, ContainerError> {
     })
 }
 
-/// Encodes a `TraceFileV2` into the compact `.nshrec.zst` binary container (JSON + Zstd + CRC32).
-pub fn encode_nshrec_zst(trace: &TraceFileV2, level: i32) -> Result<Vec<u8>, ContainerError> {
+/// Encodes a `TraceFileV3` into the compact `.nshrec.zst` binary container (JSON + Zstd + CRC32).
+pub fn encode_nshrec_zst(trace: &TraceFileV3, level: i32) -> Result<Vec<u8>, ContainerError> {
     encode_nshrec_zst_with_encoding(trace, ContainerEncoding::Json, level)
 }
 
-/// Encodes a `TraceFileV2` into the `.nshrec.zst` container with selectable inner encoding
-/// (`Json` default for zero-dependency browser replay; `MessagePack` for compact binary benchmarks).
-///
 /// Streams serialization directly through CRC32 + Zstd without materializing a full uncompressed
 /// intermediate buffer, minimizing export transient peak memory.
 pub fn encode_nshrec_zst_with_encoding(
-    trace: &TraceFileV2,
+    trace: &TraceFileV3,
     encoding: ContainerEncoding,
     level: i32,
 ) -> Result<Vec<u8>, ContainerError> {
@@ -172,7 +172,6 @@ pub fn encode_nshrec_zst_with_encoding(
         }
     }
 
-    // Reserve fixed 24-byte NSHR header up front; compressed Zstd stream appends right after it.
     let mut out = Vec::with_capacity(NSHR_HEADER_LEN + 16 * 1024);
     out.resize(NSHR_HEADER_LEN, 0);
 
@@ -229,11 +228,11 @@ pub fn encode_nshrec_zst_with_encoding(
     Ok(out)
 }
 
-/// Decodes and validates a `.nshrec.zst` container with strict bounds, truncation, and CRC32 checks.
+/// Decodes and validates a `.nshrec.zst` container (v3 native, or read-only safe upgrade from v2).
 pub fn decode_nshrec_zst(
     bytes: &[u8],
     limits: ImportLimits,
-) -> Result<(TraceFileV2, NshrHeader, ValidationReport), ContainerError> {
+) -> Result<(TraceFileV3, NshrHeader, ValidationReport), ContainerError> {
     if bytes.len() > limits.max_file_bytes {
         return Err(ContainerError::PayloadTooLarge {
             actual: bytes.len(),
@@ -242,7 +241,7 @@ pub fn decode_nshrec_zst(
     }
 
     let header = parse_nshr_header(bytes)?;
-    if header.major != PROTOCOL_MAJOR as u16 {
+    if header.major != PROTOCOL_MAJOR as u16 && header.major != LEGACY_V2_MAJOR as u16 {
         return Err(ContainerError::UnsupportedMajorVersion {
             found: header.major,
             expected: PROTOCOL_MAJOR as u16,
@@ -293,7 +292,20 @@ pub fn decode_nshrec_zst(
         });
     }
 
-    let trace: TraceFileV2 = match header.encoding {
+    if header.major == LEGACY_V2_MAJOR as u16 {
+        let v2: TraceFileV2 = match header.encoding {
+            ContainerEncoding::Json => serde_json::from_slice(&raw_payload)
+                .map_err(|e| ContainerError::Codec(e.to_string()))?,
+            ContainerEncoding::MessagePack => rmp_serde::from_slice(&raw_payload)
+                .map_err(|e| ContainerError::Codec(e.to_string()))?,
+        };
+        let trace = upgrade_v2_to_v3(&v2, limits)?;
+        let mut report = validate_trace_file(&trace, limits)?;
+        report.upgraded_from_v2 = true;
+        return Ok((trace, header, report));
+    }
+
+    let trace: TraceFileV3 = match header.encoding {
         ContainerEncoding::Json => serde_json::from_slice(&raw_payload)
             .map_err(|e| ContainerError::Codec(e.to_string()))?,
         ContainerEncoding::MessagePack => rmp_serde::from_slice(&raw_payload)
@@ -304,11 +316,11 @@ pub fn decode_nshrec_zst(
     Ok((trace, header, report))
 }
 
-/// Auto-detects `.nshrec.zst` (`NSHR` magic) or plain `.nshrec.json` and validates the trace.
+/// Auto-detects `.nshrec.zst` (`NSHR` magic) or plain `.nshrec.json` (v3 or legacy v2) and validates.
 pub fn decode_any_trace_bytes(
     bytes: &[u8],
     limits: ImportLimits,
-) -> Result<(TraceFileV2, Option<NshrHeader>, ValidationReport), ContainerError> {
+) -> Result<(TraceFileV3, Option<NshrHeader>, ValidationReport), ContainerError> {
     if is_nshr_container(bytes) {
         let (trace, header, report) = decode_nshrec_zst(bytes, limits)?;
         Ok((trace, Some(header), report))

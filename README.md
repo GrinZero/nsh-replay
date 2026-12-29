@@ -2,113 +2,103 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Structured, privacy-first session replay for native [NSH](https://github.com/longbridge/nsh) apps (Protocol v2.0) with compact `.nshrec.zst` archives and a 100% offline single-file HTML player.
+**Zero-Patch**, privacy-first, multi-surface session replay for native [NSH](https://github.com/longbridge/nsh) apps (**Protocol v3.0**) with compact `.nshrec.zst` archives, an L3 `nsh test --trace` redacting importer, and a 100% offline single-file HTML player.
 
-When a user reports *"I tapped Send and nothing happened"*, `nsh-replay` turns a redacted local recording into deterministic UI playback—showing the last verified tap, smooth pointer/scroll trails, concurrent request marks, collapsible UI tree state, and honest evidence boundaries (**Engine Committed**, **Platform Applied**, **Display Unknown**, and **Evidence Gap**).
+`nsh-replay` v3.0 requires **0 lines patched in `longbridge/nsh`** and **no vendored engine setup scripts**. When a user reports *"I tapped Send and nothing happened"* or *"the streaming reply disappeared behind the keyboard"*, `nsh-replay` turns redacted local events into deterministic multi-window playback with transparent-overlay click-swallow diagnostics, explicit safe-area/keyboard occlusion lines, and honest source/evidence badges (**TSX L1**, **Native Probe L2**, **Dev Trace L3**, and read-only **Legacy v2**).
 
-## Native Window vs. Offline Replay
+## 0-Patch v3.0 Offline Player Preview
 
-Real macOS AppKit capture (`nsh-platform-macos` + QuickJS TSX) replayed deterministically in [`nsh-replay.html`](nsh-replay.html) with zero network requests:
+Rendered directly in headless Chromium from [`nsh-replay.html`](nsh-replay.html) with `default-src 'none'; connect-src 'none'` (0 external requests):
 
-| Real macOS Native NSH Window | 100% Offline Single-File Replay |
+| Overlay Click-Swallow (L1+L2) · Keyboard Insets · Password Zero-Length | Multi-Surface Switcher (`Surface #2` Isolated Floating Panel) |
 | :---: | :---: |
-| ![Real macOS Native NSH Window](artifacts/06-real-macos-main.png) | ![Offline Replay of macOS Capture](artifacts/09-replay-real-main.png) |
+| ![Overlay Click-Swallow and Keyboard Occlusion](artifacts/v3-01-light-swallow-keyboard.png) | ![Multi-Surface Isolation Surface #2](artifacts/v3-02-surface2-floating.png) |
 
-| Collapsible Tree Outline & Offscreen Filter (Light) | Smooth Virtual Cursor & Scroll Swipe Trails (Dark) |
+| Scroll Swipe Trail & Native Probe Z-Order (Dark) | Tree Outline & Offscreen Filter (Light) |
 | :---: | :---: |
-| ![Tree Outline and Offscreen Filter](artifacts/13-tree-outline-light.png) | ![Virtual Cursor and Scroll Swipe Trails](artifacts/14-trails-dark.png) |
+| ![Dark Mode Scroll Trail and Native Probe](artifacts/v3-03-dark-trails-scroll.png) | ![Tree Outline and Offscreen Filter](artifacts/v3-04-tree-offscreen.png) |
+
+## Three-Layer 0-Patch Architecture
+
+1. **L1 Cross-Platform TSX SDK (`packages/nsh-replay`) + Optional Zero-Patch `NodeRef` Bridge (`crates/nsh-replay-nshm`)**:
+   - `SurfaceObserverRootProps` wraps `AppWindow`, `Popup`, and `Modal` roots with deterministic `testID="nsh-surface:<surfaceId>"`. When `enabled === false`, `onTouchStartCapture` is explicitly `undefined` (zero cross-bridge capture dispatch).
+   - Optional 6-line native module (`nsh-replay-nshm`) wraps upstream NSH's public `NodeRef(pub NodeId)` FFI (`identify(view: NodeRef) -> u32`) to resolve numeric `event.target` to exact `(surface_id, node_id, generation)` bindings, gracefully falling back to pure-TSX geometry heuristics when absent.
+   - Composition-safe `wrapScroll`, `wrapPress`, and `wrapInput` (short-circuits `secure`/`masked`/`imeComposing` before reading `value.length`, emitting only an idempotent `{ redacted: true }` marker).
+   - Explicit `computeEffectiveBottomInset(safeAreaBottom, keyboardOverlap) = Math.max(safeAreaBottom, keyboardOverlap)` — never double-subtracts.
+
+2. **L2 Pluggable On-Demand Read-Only `PlatformProbe` (`crates/nsh-replay-recorder/src/probe`)**:
+   - Non-blocking, single-flight per `surface_id`, timeout-budgeted, `epoch`-verified, and redacted in-place before enqueuing. Zero persistent accessibility/UIA listeners.
+   - **Default (`NoopPlatformProbe`)**: Zero platform dependencies — compiles cleanly out of the box on Linux CI, macOS, and Windows.
+   - **macOS (`AppKitProbe`)**: Read-only `NSView` tree traversal matching `"nsh-surface:<id>"`, flipped logical Points conversion, skipping `NSSecureTextField` / `MaskSubtree` interiors.
+   - **iOS (`UiKitProbe` contract + geometry helpers)**: `V.convertRect(V.bounds, toView: R) - R.bounds.origin` alignment (immune to keyboard pan), container+editor merging for `UITextField`/`UITextView`, `isSecureTextEntry` zero-length interception.
+   - **Windows (`windows-uia` feature slot)**: Dedicated background `COINIT_MULTITHREADED` MTA thread on-demand `IUIAutomation` snapshot (create -> snapshot -> immediate `Drop` so `UiaClientsAreListening()` stays `false`). See [`docs/WINDOWS_ADAPTER_CONTRACT.md`](docs/WINDOWS_ADAPTER_CONTRACT.md) for the complete Windows adapter contract.
+
+3. **L3 Dev / CI `nsh test --trace` Redacting Importer (`import-trace`)**:
+   - Strictly parses real `nsh test --trace` output (`── <step>: <N> items` + 3-space indented items), stripping raw step arguments, `Text` strings/lengths, and `InputValue` plaintext/edit counts at the first parse layer before emitting `.nshr` v3.0 files marked `source = trace_model_l3` / `evidence = trace_model`.
 
 ## Quick Start
 
 Requires stable **Rust** (Edition 2024) and **Node.js 22+**.
 
 ```sh
-# 1. Generate redacted demo traces (.nshrec.json + .nshrec.zst) from real nsh-core::Core
+# 1. Run full workspace tests & clippy (zero upstream NSH dependencies!)
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# 2. Run L1 TSX SDK & Offline Replay Engine tests
+node --test packages/nsh-replay/tests/*.test.mjs
+node --test web/tests/engine.test.mjs
+
+# 3. Generate v3.0 multi-surface & Dev Trace L3 demos (.nshrec.json + .nshrec.zst)
 cargo run -p nsh-replay-demo
 
-# 2. Open the zero-network single-file player (import any .nshrec.zst or .nshrec.json)
+# 4. Import and redact an `nsh test --trace` stream into a v3.0 archive
+cargo run -p nsh-replay-demo -- import-trace --target ios --nsh-rev 0.11.1 --input trace.txt --output failure.nshrec.zst
+
+# 5. Open the 100% offline single-file player (supports v3, legacy v2 read-only, and local .trace files)
 open nsh-replay.html
-
-# 3. (Optional, macOS) Launch the real native NSH Demo App with opt-in observer patch
-./scripts/run-macos-demo.sh
 ```
 
-Convert any `.nshrec.json` file to a verified `.nshrec.zst` archive (`NSHR` magic + protocol version + IEEE CRC32 + Zstd payload):
+See [`examples/zero-patch-chat/`](examples/zero-patch-chat/) for a complete zero-patch TSX integration example.
 
-```sh
-cargo run -p nsh-replay-demo -- --convert real-macos-demo.nshrec.json real-macos-demo.nshrec.zst
-```
+## Honest Privacy & Protocol v3.0 Guarantees
 
-Inside [`nsh-replay.html`](nsh-replay.html), use **导出独立 HTML** (Export Standalone HTML) in the top bar to package the currently loaded redacted session into a standalone `.replay.html` file that anyone can double-click and inspect offline.
-
-## Benchmarks (Compression, Seek & 5-Minute Release Stress)
-
-Measured on **Apple M2 Max · macOS 26.6.2 · rustc 1.99.1 · Node.js v24.14.0** (`--release`, Zstd level 3):
-
-### Archive Compression & Random Seek
-
-Reproduce with `cargo run --release -p nsh-replay-demo` and `node --test web/tests/engine.test.mjs`:
-
-| Session | Events | Pretty JSON | Compact JSON | `.nshrec.zst` (JSON+Zstd) | Ratio vs. Pretty | Rust Enc / Dec | Browser JS Decode | MsgPack+Zstd (ref) |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `demo` (headless `nsh-core`) | 63 | 59,478 B | 28,416 B | **4,806 B** | **12.38×** (-91.9%) | 0.54 ms / 1.29 ms | ~2.6 ms | 4,629 B (12.85×) |
-| `real-macos-demo` (AppKit) | 40 | 221,757 B | 96,461 B | **8,855 B** | **25.04×** (-96.0%) | 0.53 ms / 2.30 ms | ~2.1 ms | 8,203 B (27.03×) |
-
-- **Format choice**: JSON+Zstd achieves ~96% of MessagePack+Zstd compression while keeping zero-dependency native `JSON.parse` inside the offline browser player (with vendored pure-JS RFC 8878 Zstd decompression, ~24 KiB, 0 CDN calls).
-- **Random Seek accuracy & speed**: 100/100 deterministic random seeks match forward playback identically with **p50 = 0.015 ms**, **p95 = 0.027 ms**, **max = 0.157 ms** (checkpoint-indexed replay).
-
-### 5-Minute Release Stress Benchmark
-
-Reproduce with `cargo run --release -p nsh-replay-demo --bin nsh-replay-bench` (memory measured via a custom Rust `#[global_allocator]` tracking exact live and peak heap delta above the pre-recorder baseline):
-
-#### 1. Hot-Path Batch Recording (`ObservingMountSink` Synchronous Redaction + Enqueue)
-
-| Workload | Batches / Size | p50 | p95 | p99 | max | Budget |
-| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
-| Streaming small batches | 2,000 batches (5–7 items/batch, avg 5.7) | **0.003 ms** (2.8 µs) | **0.004 ms** (4.4 µs) | **0.007 ms** (7.0 µs) | 0.023 ms (22.8 µs) | `p95 <= 0.500 ms` (**PASS**) |
-| 500-node mount burst | 30 rounds (500 created nodes / 2,169 items) | **0.747 ms** | **1.524 ms** | — | 3.274 ms | 0 gaps |
-
-#### 2. Continuous 5-Minute High-Pressure Session
-
-Simulates **360 s** of logical time (10 Hz streaming `nsh-core` commits + 30 Hz continuous scroll + 15 Hz pointer trails + periodic taps/inputs/marks/viewport toggles + 15 s checkpoints) feeding the default **5-minute / 16 MiB** ring buffer (`queue_capacity = 512`), retaining a full **299.98 s** sliding window:
-
-| Metric | Measured (`--release`) | Notes / Budget |
-| :--- | :--- | :--- |
-| Session counts | **3,673** committed batches · **19,469** retained events | 24 checkpoints emitted (20 retained, **4** ring-evicted), **0** unexpected `gap`s, 0 privacy leaks |
-| Recording steady resident heap | **12.41 MiB** (recording peak: 12.48 MiB) | Exact Rust heap delta; budget `<= 16.00 MiB` (**PASS**, reduced from 18.89 MiB via enum boxing & `VecDeque` ring) |
-| Export transient peak heap | **12.58 MiB** (`finish()` + `.nshrec.zst` encode) | Reduced **-75.4%** from 51.09 MiB via zero-copy `into_trace()` + streaming CRC32/Zstd |
-| Export size (5-min window) | Compact JSON **9.80 MiB** (10,271,903 B) → `.nshrec.zst` **452.92 KiB** (463,788 B) | **22.15×** compression (**-95.5%**) at Zstd level 3 |
-| Export & decode latency | Compact JSON 17.93 ms · `.nshrec.zst` encode **23.80 ms** · decode + validate **109.95 ms** | `finish()` checksums + trace assembly: 98.25 ms |
-
-> **Honest benchmark boundary**: These figures come from an **offline synthetic high-frequency workload** driven by real `nsh_core::Core` + `ObservingMountSink` + `ManualClock` on desktop Apple Silicon. They verify recorder hot-path cost, ring-buffer memory ceiling, eviction, and archive codec throughput—not end-to-end native iOS/macOS rendering `FrameTime` or GPU compositing latency.
-
-## Privacy & Three-State Evidence Guarantees
-
-| Guarantee | Behavior in Protocol v2.0 |
+| Guarantee | Behavior in Protocol v3.0 |
 | :--- | :--- |
-| **Default-deny text redaction** | Strict precedence `MaskSubtree > MaskText > SafeStatic`. Raw text is redacted synchronously before crossing into the writer thread; only exact allowlisted static UI labels survive. |
-| **Zero-plaintext inputs** | Native `Input` records `{ len, composing, secure }` only—never raw keystrokes, values, or placeholders. |
-| **Zero fine coords in `MaskSubtree`** | Inner child nodes are stripped; continuous `pointer` trail samples inside `MaskSubtree` are dropped completely; discrete taps snap to the outer container center (`masked: true`). |
-| **Static enum business marks** | Business marks only accept compile-time enum pairs (`namespace + code + request?`). Arbitrary free text or business JSON is forbidden. |
-| **Honest three-state evidence** | Separately attests **Engine Committed** (`commit`), **Platform Applied** (`applied`), and **On-Screen Display Unknown**. On bounded-queue overflow, writes an explicit `gap` and halts delta inference instead of silently recovering from corrupted state. |
-| **100% offline player CSP** | Enforces `default-src 'none'; connect-src 'none'`, renders exclusively via `textContent`, and validates CRC32, bounds, cycles, and truncation on import. |
+| **Honest privacy boundary** | **Production SDK (L1/L2)** performs structured redaction at capture ingress—ring buffers and exported files never contain user plaintext or arbitrary free strings. **Dev L3 (`import-trace`)** receives raw test stdout containing plaintext and strips it at the first parse layer before emitting redacted v3 output. |
+| **Zero password-length leakage** | `char_len: Option<u32>` defaults to `None` (omitted from JSON; **never** replaced with `0`). Secure/masked/IME/`MaskSubtree` inputs short-circuit before reading length and suppress per-keystroke cadence, verified by differential tests proving 1-char vs 64-char passwords emit byte-identical output. |
+| **Multi-surface isolation** | Every node, layout, touch, scroll, inset, native snapshot, spatial privacy index entry, and `Keyframe` is partitioned by `(surface_id, epoch, node_id, generation)`. Cross-surface parent references are rejected at validation. |
+| **Dynamic runtime start/stop** | No startup-only `needs_tree_order`. Toggling `start_capture()` at any time increments `epoch` and immediately synthesizes a self-contained initial `Keyframe` from live safe metadata, backed by a bounded Flight Recorder ring buffer. |
+| **Honest evidence levels** | Production v3 never fabricates unavailable engine `MountBatch` commit-to-apply latency. Every event carries explicit `source` (`tsx_l1`, `native_probe_l2`, `trace_model_l3`, `legacy_v2`) and `evidence` (`observed`, `inferred`, `unknown`, `partial`, `trace_model`, `legacy_v2`). |
 
-## Host Integration & Minimal macOS Patch
+## Honest Three-State A / B / C Benchmarks
 
-- **Zero-invasion default (`nsh-engine`)**: Wrap any `MountSink` with `ObservingMountSink<S>`—**0 lines changed** in `nsh-core` or `nsh-engine` (pinned to `longbridge/nsh` `6a83ed73f`, NSH `0.11.1`). See [`patches/nsh-mount-observer.patch.md`](patches/nsh-mount-observer.patch.md) for direct `Core` integration.
-- **Opt-in macOS platform hooks**: [`patches/nsh-macos-observer.patch`](patches/nsh-macos-observer.patch) adds a disabled-by-default `PlatformObserver` trait across 5 files in `nsh-platform-macos` (single relaxed atomic guard when off) to capture `on_commit`, `on_applied`, `on_tap`, `on_pointer_move`, `on_pointer_scroll`, `on_scroll`, `on_viewport`, and pre-redacted `on_input_state`.
+Measured on **Apple Silicon macOS · Rust Edition 2024 `--release`** via `cargo run --release -p nsh-replay-demo --bin nsh-replay-bench` (10 rounds × 1,000 ticks = 10,000 ticks per group; exact Rust heap delta tracked via a custom `#[global_allocator]`):
 
-## Caveats
+### 1. Identical-Workload A / B / C Comparison
 
-- v2.0 records structured UI geometry, styles, scroll offsets, throttled pointer trails, and redacted text—not raw pixels, GPU shaders, WebView DOMs, or video frames (rendered as explicit redacted placeholders).
-- Platform confirmation proves the UI thread applied a `MountBatch`; physical display compositing remains explicitly reported as *Unknown*.
-- Standalone `.nshrec.zst` browser decoding currently supports the default `JSON + Zstd` container encoding (`encoding = 1`); `MessagePack + Zstd` (`encoding = 2`) is supported by the Rust crates for size/speed benchmarking.
+| Group | p50 (µs) | p95 (µs) | p99 (µs) | Mean (µs) | Δ vs Group A (p50 / p95 / mean) | Δ Heap (KiB) |
+| :--- | ---: | ---: | ---: | ---: | :--- | ---: |
+| **A · No-SDK Baseline** | 0.042 | 0.084 | 0.125 | 0.062 | baseline | 78.1 |
+| **B1 · SDK Off (Dormant)** | 0.084 | 0.125 | 0.166 | 0.113 | `+0.042 / +0.041 / +0.051 µs` | 87.3 |
+| **B2 · SDK Off (RegistryReady)** | 0.208 | 0.250 | 0.292 | 0.203 | `+0.166 / +0.166 / +0.141 µs` | 78.1 |
+| **C1 · Recording Active (L1)** | 0.334 | 0.625 | 0.875 | 0.383 | `+0.292 / +0.541 / +0.320 µs` | 6,275.2 |
+| **C2 · Recording Active (L1+L2)** | 0.209 | 0.458 | 0.708 | 0.275 | `+0.167 / +0.374 / +0.213 µs` | 6,345.1 |
 
-## Contributing
+### 2. Continuous 5-Minute Flight Recorder Ring & Archive Codec (Group C3)
 
-Repository layout, test suites, CI consistency rules, and macOS patch maintenance live in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Simulates **360 s** of logical time feeding the default **5-minute / 16 MiB** ring buffer (`queue_capacity = 512`), retaining a **299.90 s** sliding window:
 
-## License
+| Metric | Measured (`--release`) | Budget / Notes |
+| :--- | :--- | :--- |
+| Retained events / evictions | **9,029** events · **5** evicted keyframes · **0** gaps | 299.90 s sliding window, 0 canary leaks |
+| Steady / Peak / Export heap delta | **6.74 MiB** steady · **6.77 MiB** peak · **6.82 MiB** export peak | Budget `<= 16.00 MiB` (**PASS**) |
+| Archive compression (Zstd L3) | Compact JSON **2,432.79 KiB** → `.nshrec.zst` **87.57 KiB** | **27.78×** compression (`-96.4%`) |
+| Export & decode latency | `finish()` 15.53 ms · Zstd encode **4.80 ms** · decode+validate **18.56 ms** | Random seek (100×, 2 surfaces): p50 **0.015 ms**, p95 **0.050 ms** |
 
-Licensed under the [MIT License](LICENSE) — Copyright (c) 2026 GrinZero.
-Canonical repository: [https://github.com/GrinZero/nsh-replay](https://github.com/GrinZero/nsh-replay).
+> **Honest benchmark boundary**: These figures measure the Rust recorder hot-path, standby registry, spatial privacy index, ring eviction, and archive codec under a deterministic synthetic workload on desktop Apple Silicon. Real-device GPU/UI FrameTime and platform-specific `AppKit`/`UIKit`/`Windows MTA UIA` probe costs must be measured separately on target devices with OS frame profilers.
+
+## Contributing & License
+
+- Repository layout, testing, and Windows adapter handoff: [`CONTRIBUTING.md`](CONTRIBUTING.md) & [`docs/WINDOWS_ADAPTER_CONTRACT.md`](docs/WINDOWS_ADAPTER_CONTRACT.md).
+- Licensed under the [MIT License](LICENSE) — Copyright (c) 2026 GrinZero.

@@ -1,0 +1,344 @@
+{
+  "version": "3.0",
+  "major": 3,
+  "minor": 0,
+  "sessionId": "sess_dev_trace_l3_sample",
+  "appVersion": "nsh-test-trace (rev 0.11.1)",
+  "platform": "Dev Trace (ios-simulator)",
+  "title": "Dev Trace Import (ios-simulator) · Redacted Model",
+  "legacyV2Converted": false,
+  "surfaces": {
+    "1": {
+      "surfaceId": 1,
+      "windowInstance": 1,
+      "spaceId": 1,
+      "root": 0,
+      "kind": "trace_virtual",
+      "labelCode": "trace_ios-simulator",
+      "viewport": {
+        "w": 390.0,
+        "h": 844.0,
+        "insets": {
+          "safeArea": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "keyboard": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "scaleFactor": 1.0
+      }
+    }
+  },
+  "timeRange": {
+    "startUs": 0,
+    "endUs": 0,
+    "durationUs": 0
+  },
+  "privacyPolicy": {
+    "policyVersion": "3.0",
+    "defaultLevel": "mask_text",
+    "precedence": "MaskSubtree > MaskText > SafeStatic",
+    "boundaryStatement": "Production SDK L1/L2 performs structured redaction at capture ingress (ring buffer and exported files never contain user plaintext or arbitrary free strings). Dev L3 import-trace receives raw test stdout containing plaintext and strips it at the first parse layer before emitting redacted v3 output.",
+    "inputRedaction": "char_len omitted (None) by default; secure/masked/IME/MaskSubtree inputs short-circuit to { redacted: true } with zero length, delta, count, or keystroke cadence.",
+    "sensitiveTapRedaction": "per-(surface_id, epoch) spatial privacy index snaps discrete taps inside MaskSubtree to container center with masked=true and drops continuous trails & inner targets.",
+    "safeStaticLabelCount": 23
+  },
+  "markDictionary": [
+    {
+      "namespace": "chat",
+      "code": "send",
+      "label": "User Send",
+      "category": "interaction"
+    },
+    {
+      "namespace": "agent",
+      "code": "request_start",
+      "label": "Agent Request Start",
+      "category": "agent"
+    },
+    {
+      "namespace": "agent",
+      "code": "first_output",
+      "label": "Agent First Output",
+      "category": "agent"
+    },
+    {
+      "namespace": "agent",
+      "code": "finish",
+      "label": "Agent Finish",
+      "category": "agent"
+    },
+    {
+      "namespace": "agent",
+      "code": "error",
+      "label": "Agent Error",
+      "category": "error"
+    },
+    {
+      "namespace": "qa",
+      "code": "bookmark",
+      "label": "Issue Bookmark",
+      "category": "bookmark"
+    },
+    {
+      "namespace": "system",
+      "code": "error",
+      "label": "System Warning",
+      "category": "system"
+    }
+  ],
+  "roleDictionary": [
+    {
+      "code": "surface_root",
+      "label": "Surface Root",
+      "category": "container"
+    },
+    {
+      "code": "button",
+      "label": "Button",
+      "category": "interactive"
+    },
+    {
+      "code": "scroll_list",
+      "label": "Scroll List",
+      "category": "scroll"
+    },
+    {
+      "code": "text_input",
+      "label": "Text Input",
+      "category": "input"
+    },
+    {
+      "code": "password_input",
+      "label": "Secure Password Input",
+      "category": "sensitive"
+    },
+    {
+      "code": "overlay",
+      "label": "Overlay / Backdrop",
+      "category": "overlay"
+    },
+    {
+      "code": "message_anchor",
+      "label": "Message Anchor",
+      "category": "chat"
+    },
+    {
+      "code": "sensitive_vault",
+      "label": "Sensitive Subtree",
+      "category": "sensitive"
+    }
+  ],
+  "testIdDictionary": [
+    {
+      "code": "chat-scroll",
+      "label": "Chat Message List",
+      "category": "scroll"
+    },
+    {
+      "code": "send-btn",
+      "label": "Send Button",
+      "category": "interactive"
+    },
+    {
+      "code": "transparent-overlay",
+      "label": "Transparent Overlay",
+      "category": "overlay"
+    },
+    {
+      "code": "chat-input",
+      "label": "Chat Composer Input",
+      "category": "input"
+    },
+    {
+      "code": "password-input",
+      "label": "Password Field",
+      "category": "sensitive"
+    },
+    {
+      "code": "vault-card",
+      "label": "Private Vault Card",
+      "category": "sensitive"
+    },
+    {
+      "code": "latest-reply",
+      "label": "Latest Agent Reply Anchor",
+      "category": "chat"
+    },
+    {
+      "code": "floating-panel",
+      "label": "Floating Inspector Panel",
+      "category": "window"
+    }
+  ],
+  "coverage": {
+    "sourcesPresent": [
+      "trace_model_l3"
+    ],
+    "supportedEvents": [
+      "trace_batch",
+      "gap"
+    ],
+    "placeholderKinds": {},
+    "skippedItems": 2,
+    "notes": [
+      "Imported from `nsh test --trace` stdout with first-layer redaction.",
+      "Evidence level is `trace_model`: logical model batches, not production on-screen display proof.",
+      "Raw step arguments, Text strings/lengths, and InputValue plaintext/edit counts were stripped prior to queueing."
+    ]
+  },
+  "integrity": {
+    "status": "complete",
+    "gapCount": 0,
+    "lostOps": 0,
+    "evictedKeyframes": 0,
+    "eventCount": 2,
+    "eventsChecksum": "9b404001bb0860fd",
+    "segmentChecksums": [
+      {
+        "startSeq": 1,
+        "endSeq": 2,
+        "eventCount": 2,
+        "byteLen": 1261,
+        "fnv1a64": "9b404001bb0860fd"
+      }
+    ],
+    "stopReason": null
+  },
+  "events": [
+    {
+      "seq": 1,
+      "surfaceId": 1,
+      "epoch": 1,
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "trace_model_l3",
+      "evidence": "trace_model",
+      "timeKind": "ordinal",
+      "ordinal": 1,
+      "kind": "trace_batch",
+      "step_verb": "mount",
+      "batch_ordinal": 1,
+      "ops": [
+        {
+          "op": "create",
+          "id": 1,
+          "kind": "view",
+          "privacy": "mask_text",
+          "gen": 1
+        },
+        {
+          "op": "insert",
+          "parent": 0,
+          "child": 1
+        },
+        {
+          "op": "frame",
+          "id": 1,
+          "x": 0.0,
+          "y": 0.0,
+          "w": 390.0,
+          "h": 844.0
+        },
+        {
+          "op": "create",
+          "id": 4,
+          "kind": "button",
+          "privacy": "mask_text",
+          "gen": 1
+        },
+        {
+          "op": "insert",
+          "parent": 1,
+          "child": 4
+        },
+        {
+          "op": "frame",
+          "id": 4,
+          "x": 290.0,
+          "y": 740.0,
+          "w": 84.0,
+          "h": 40.0
+        },
+        {
+          "op": "create",
+          "id": 6,
+          "kind": "overlay",
+          "privacy": "mask_text",
+          "gen": 1
+        },
+        {
+          "op": "insert",
+          "parent": 1,
+          "child": 6
+        },
+        {
+          "op": "frame",
+          "id": 6,
+          "x": 260.0,
+          "y": 720.0,
+          "w": 120.0,
+          "h": 80.0
+        },
+        {
+          "op": "create",
+          "id": 8,
+          "kind": "input",
+          "privacy": "mask_text",
+          "gen": 1
+        },
+        {
+          "op": "insert",
+          "parent": 1,
+          "child": 8
+        },
+        {
+          "op": "input",
+          "id": 8,
+          "redacted": true,
+          "secure": true,
+          "ime_composing": false
+        }
+      ],
+      "skipped": 2
+    },
+    {
+      "seq": 2,
+      "surfaceId": 1,
+      "epoch": 1,
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "trace_model_l3",
+      "evidence": "trace_model",
+      "timeKind": "ordinal",
+      "ordinal": 2,
+      "kind": "trace_batch",
+      "step_verb": "press",
+      "batch_ordinal": 2,
+      "ops": [
+        {
+          "op": "frame",
+          "id": 8,
+          "x": 16.0,
+          "y": 120.0,
+          "w": 358.0,
+          "h": 42.0
+        },
+        {
+          "op": "text",
+          "id": 9,
+          "display": "[REDACTED TRACE TEXT]",
+          "masked": true
+        }
+      ],
+      "skipped": 0
+    }
+  ]
+}

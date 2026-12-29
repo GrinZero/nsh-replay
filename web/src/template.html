@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; font-src 'none';" />
-  <title>NSH Replay · 离线结构化会话回放器</title>
+  <title>NSH Replay v3.0 · 0-Patch 离线多窗口回放器</title>
   <style id="nsh-replay-style">/*__INLINE_CSS__*/</style>
 </head>
 <body>
@@ -14,10 +14,11 @@
         <div class="brand">
           <span class="brand-dot"></span>
           <span>NSH Replay</span>
+          <span class="pill pill-mono pill-accent-soft">v3.0</span>
         </div>
         <select id="session-select" class="session-select" aria-label="选择会话"></select>
-        <input id="file-input" type="file" accept=".json,.nshrec.json,.zst,.nshrec.zst" hidden />
-        <button id="btn-import" class="btn" type="button">导入文件</button>
+        <input id="file-input" type="file" accept=".json,.nshrec.json,.zst,.nshrec.zst,.txt,.trace" hidden />
+        <button id="btn-import" class="btn" type="button" title="导入 .nshrec.zst / .nshrec.json (v3 或 v2) 或本地 nsh test --trace 文本">导入文件</button>
         <button id="btn-clear" class="btn btn-ghost" type="button">清空</button>
       </div>
       <div class="topbar-center">
@@ -44,10 +45,11 @@
             <button id="btn-offscreen-ghosts" class="btn btn-ghost" type="button">视口外轮廓</button>
             <button id="btn-trails" class="btn btn-ghost btn-active" type="button">交互轨迹</button>
           </div>
-          <div class="stage-toolbar-group">
+          <div id="stage-source-badges" class="stage-toolbar-group">
             <span id="stage-evidence-pill" class="pill pill-unknown">就绪</span>
           </div>
         </div>
+        <div id="surface-switcher" class="surface-switcher" role="tablist" aria-label="多窗口 Surface 切换"></div>
         <div id="stage-viewport" class="stage-viewport">
           <div id="device-wrap" class="device-frame-wrap"></div>
           <div id="offscreen-callout" class="offscreen-callout" style="display: none;"></div>
@@ -56,7 +58,7 @@
 
       <aside class="inspector-pane">
         <div class="inspector-tabs" role="tablist" aria-label="右侧面板切换">
-          <button id="tab-inspector" class="inspector-tab is-active" type="button" role="tab" aria-selected="true">属性检查</button>
+          <button id="tab-inspector" class="inspector-tab is-active" type="button" role="tab" aria-selected="true">属性与诊断</button>
           <button id="tab-tree" class="inspector-tab" type="button" role="tab" aria-selected="false">
             <span>节点树</span>
             <span id="tree-count-badge" class="tab-count">0</span>
@@ -76,8 +78,8 @@
           <button id="btn-skip-inactive" class="btn btn-active" type="button">Skip Inactive</button>
         </div>
         <div class="ctrl-group">
-          <button id="btn-prev-batch" class="btn" type="button">上一批</button>
-          <button id="btn-next-batch" class="btn" type="button">下一批</button>
+          <button id="btn-prev-batch" class="btn" type="button">上一结构帧</button>
+          <button id="btn-next-batch" class="btn" type="button">下一结构帧</button>
           <button id="btn-bookmark-jump" class="btn" type="button">跳转问题标记</button>
         </div>
         <div class="ctrl-group">
@@ -89,11 +91,11 @@
       <div id="tracks-wrap" class="tracks-wrap">
         <div id="playhead-line" class="playhead-line"></div>
         <div class="track-row">
-          <span class="track-label">交互轨</span>
+          <span class="track-label">交互 / 触摸轨</span>
           <div id="track-interaction" class="track-lane"></div>
         </div>
         <div class="track-row">
-          <span class="track-label">UI 提交轨</span>
+          <span class="track-label">结构 / 探针轨</span>
           <div id="track-commit" class="track-lane"></div>
         </div>
         <div class="track-row">

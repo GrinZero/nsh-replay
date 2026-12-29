@@ -10,11 +10,13 @@ const cssPath = path.join(__dirname, "src", "styles.css");
 const zstdPath = path.join(__dirname, "src", "zstd.mjs");
 const enginePath = path.join(__dirname, "src", "engine.mjs");
 const appPath = path.join(__dirname, "src", "app.mjs");
+
 const demoMainPath = path.join(rootDir, "demo.nshrec.json");
 const demoMainZstPath = path.join(rootDir, "demo.nshrec.zst");
 const demoCleanPath = path.join(__dirname, "src", "demo-clean.nshrec.json");
-const demoRealMacPath = path.join(rootDir, "real-macos-demo.nshrec.json");
-const demoRealMacZstPath = path.join(rootDir, "real-macos-demo.nshrec.zst");
+const demoTraceL3Path = path.join(__dirname, "src", "demo-trace-l3.nshrec.json");
+const demoLegacyV2Path = path.join(rootDir, "real-macos-demo.nshrec.json");
+const demoLegacyV2ZstPath = path.join(rootDir, "real-macos-demo.nshrec.zst");
 
 const template = fs.readFileSync(templatePath, "utf8");
 const css = fs.readFileSync(cssPath, "utf8");
@@ -56,34 +58,38 @@ function buildFormatMeta(jsonPath, zstPath) {
 
 const demos = [];
 if (fs.existsSync(demoMainPath)) {
-  const trace = JSON.parse(fs.readFileSync(demoMainPath, "utf8"));
   demos.push({
-    key: "demo-main",
-    label: "Demo 1 · Super-LOOI 诊断会话（并发 / 键盘遮挡 / 缺口）",
-    trace,
+    key: "demo-v3-diag",
+    label: "Demo 1 · v3.0 多窗口 / 遮罩吞点击 / 键盘遮挡 / 密码零长度",
+    trace: JSON.parse(fs.readFileSync(demoMainPath, "utf8")),
     formatMeta: buildFormatMeta(demoMainPath, demoMainZstPath),
   });
 }
 if (fs.existsSync(demoCleanPath)) {
-  const trace = JSON.parse(fs.readFileSync(demoCleanPath, "utf8"));
   demos.push({
-    key: "demo-clean",
-    label: "Demo 2 · Super-LOOI 完整无缺口对照会话",
-    trace,
+    key: "demo-v3-clean",
+    label: "Demo 2 · v3.0 多窗口无缺口对照会话",
+    trace: JSON.parse(fs.readFileSync(demoCleanPath, "utf8")),
     formatMeta: buildFormatMeta(demoCleanPath, null),
   });
 }
-if (fs.existsSync(demoRealMacPath)) {
-  const trace = JSON.parse(fs.readFileSync(demoRealMacPath, "utf8"));
+if (fs.existsSync(demoTraceL3Path)) {
   demos.push({
-    key: "demo-real-macos",
-    label: "Demo 3 · macOS 真机实录会话 (nsh-platform-macos)",
-    trace,
-    formatMeta: buildFormatMeta(demoRealMacPath, demoRealMacZstPath),
+    key: "demo-v3-trace-l3",
+    label: "Demo 3 · Dev Trace L3 (`nsh test --trace` 脱敏导入)",
+    trace: JSON.parse(fs.readFileSync(demoTraceL3Path, "utf8")),
+    formatMeta: buildFormatMeta(demoTraceL3Path, null),
+  });
+}
+if (fs.existsSync(demoLegacyV2Path)) {
+  demos.push({
+    key: "demo-legacy-v2",
+    label: "Demo 4 · Legacy v2 只读兼容样本 (real-macos-demo)",
+    trace: JSON.parse(fs.readFileSync(demoLegacyV2Path, "utf8")),
+    formatMeta: buildFormatMeta(demoLegacyV2Path, demoLegacyV2ZstPath),
   });
 }
 
-// Escape `</script>` defensively inside embedded JSON.
 const safeDemosJson = JSON.stringify(demos).replace(/<\//g, "<\\/");
 const demosScript = `window.__NSH_REPLAY_DEMOS__ = ${safeDemosJson};`;
 
@@ -101,5 +107,5 @@ fs.writeFileSync(distOut, html, "utf8");
 fs.writeFileSync(rootOut, html, "utf8");
 
 console.log(
-  `Built 100% offline player: ${rootOut} (${(Buffer.byteLength(html) / 1024).toFixed(1)} KiB, ${demos.length} embedded demos)`
+  `Built 100% offline v3.0 player: ${rootOut} (${(Buffer.byteLength(html) / 1024).toFixed(1)} KiB, ${demos.length} embedded demos)`
 );

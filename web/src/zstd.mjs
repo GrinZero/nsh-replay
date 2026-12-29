@@ -5,7 +5,8 @@
 
 export const NSHR_MAGIC = [0x4e, 0x53, 0x48, 0x52]; // "NSHR"
 export const NSHR_HEADER_LEN = 24;
-export const NSHR_PROTOCOL_MAJOR = 2;
+export const NSHR_PROTOCOL_MAJOR = 3;
+export const NSHR_LEGACY_V2_MAJOR = 2;
 
 const fzstdDecompress = (() => {
 // Some numerical data is initialized as -1 even when it doesn't need initialization to help the JIT infer types
@@ -725,8 +726,10 @@ export function decodeNshrecZstBytes(bytes, maxBytes = 32 * 1024 * 1024) {
     throw new Error(`Compressed file exceeds size limit (${buf.length} > ${maxBytes} bytes)`);
   }
   const header = parseNshrHeader(buf);
-  if (header.major !== NSHR_PROTOCOL_MAJOR) {
-    throw new Error(`Unsupported container major version: ${header.major} (expected ${NSHR_PROTOCOL_MAJOR})`);
+  if (header.major !== NSHR_PROTOCOL_MAJOR && header.major !== NSHR_LEGACY_V2_MAJOR) {
+    throw new Error(
+      `Unsupported container major version: ${header.major} (expected ${NSHR_PROTOCOL_MAJOR} or legacy ${NSHR_LEGACY_V2_MAJOR})`
+    );
   }
   if (header.encoding !== 1) {
     throw new Error(`Unsupported browser payload encoding tag: ${header.encoding} (expected 1=JSON)`);

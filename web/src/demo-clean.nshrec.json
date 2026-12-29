@@ -1,34 +1,81 @@
 {
-  "version": "2.0",
-  "major": 2,
+  "version": "3.0",
+  "major": 3,
   "minor": 0,
-  "sessionId": "sess_super_looi_chat_clean_v2",
-  "surfaceId": 1,
-  "root": 1,
-  "appVersion": "super-looi 0.9.4-beta (412)",
-  "platform": "iOS 18.2 (iPhone 16 Pro · 390×844 pt)",
-  "title": "Super-LOOI Chat · 完整无缺口对照会话",
-  "viewport": {
-    "w": 390.0,
-    "h": 844.0,
-    "inset": [
-      47.0,
-      0.0,
-      34.0,
-      0.0
-    ]
+  "sessionId": "sess_super_looi_v3_clean",
+  "appVersion": "super-looi 0.10.0 (0-patch v3)",
+  "platform": "iOS 26.3 / macOS 26 (0-Patch TSX L1 + Native Probe L2)",
+  "title": "Super-LOOI v3.0 · 多窗口无缺口对照会话",
+  "legacyV2Converted": false,
+  "surfaces": {
+    "1": {
+      "surfaceId": 1,
+      "windowInstance": 1,
+      "spaceId": 1,
+      "root": 0,
+      "kind": "main_window",
+      "labelCode": "main_chat",
+      "viewport": {
+        "w": 390.0,
+        "h": 844.0,
+        "insets": {
+          "safeArea": [
+            47.0,
+            0.0,
+            34.0,
+            0.0
+          ],
+          "keyboard": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "scaleFactor": 3.0
+      }
+    },
+    "2": {
+      "surfaceId": 2,
+      "windowInstance": 2,
+      "spaceId": 2,
+      "root": 0,
+      "kind": "floating_panel",
+      "labelCode": "floating_panel",
+      "viewport": {
+        "w": 320.0,
+        "h": 240.0,
+        "insets": {
+          "safeArea": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "keyboard": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "scaleFactor": 2.0
+      }
+    }
   },
   "timeRange": {
     "startUs": 0,
-    "endUs": 7411000,
-    "durationUs": 7411000
+    "endUs": 6180000,
+    "durationUs": 6180000
   },
   "privacyPolicy": {
+    "policyVersion": "3.0",
     "defaultLevel": "mask_text",
     "precedence": "MaskSubtree > MaskText > SafeStatic",
-    "inputRedaction": "len+composing+secure only (zero plaintext)",
-    "sensitiveTapRedaction": "strip inner target & fine coords inside MaskSubtree",
-    "safeStaticLabelCount": 25
+    "boundaryStatement": "Production SDK L1/L2 performs structured redaction at capture ingress (ring buffer and exported files never contain user plaintext or arbitrary free strings). Dev L3 import-trace receives raw test stdout containing plaintext and strips it at the first parse layer before emitting redacted v3 output.",
+    "inputRedaction": "char_len omitted (None) by default; secure/masked/IME/MaskSubtree inputs short-circuit to { redacted: true } with zero length, delta, count, or keystroke cadence.",
+    "sensitiveTapRedaction": "per-(surface_id, epoch) spatial privacy index snaps discrete taps inside MaskSubtree to container center with masked=true and drops continuous trails & inner targets.",
+    "safeStaticLabelCount": 29
   },
   "markDictionary": [
     {
@@ -74,51 +121,132 @@
       "category": "system"
     }
   ],
-  "coverage": {
-    "supportedOps": [
-      "create",
-      "insert",
-      "remove",
-      "delete",
-      "frame",
-      "frame_from",
-      "frame_content",
-      "overflow",
-      "tree_order",
-      "style",
-      "text",
-      "input",
-      "scroll_content",
-      "modal",
-      "placeholder"
-    ],
-    "placeholderKinds": {
-      "image": 1,
-      "mask_subtree": 1
+  "roleDictionary": [
+    {
+      "code": "surface_root",
+      "label": "Surface Root",
+      "category": "container"
     },
-    "skippedItems": 17,
+    {
+      "code": "button",
+      "label": "Button",
+      "category": "interactive"
+    },
+    {
+      "code": "scroll_list",
+      "label": "Scroll List",
+      "category": "scroll"
+    },
+    {
+      "code": "text_input",
+      "label": "Text Input",
+      "category": "input"
+    },
+    {
+      "code": "password_input",
+      "label": "Secure Password Input",
+      "category": "sensitive"
+    },
+    {
+      "code": "overlay",
+      "label": "Overlay / Backdrop",
+      "category": "overlay"
+    },
+    {
+      "code": "message_anchor",
+      "label": "Message Anchor",
+      "category": "chat"
+    },
+    {
+      "code": "sensitive_vault",
+      "label": "Sensitive Subtree",
+      "category": "sensitive"
+    }
+  ],
+  "testIdDictionary": [
+    {
+      "code": "chat-scroll",
+      "label": "Chat Message List",
+      "category": "scroll"
+    },
+    {
+      "code": "send-btn",
+      "label": "Send Button",
+      "category": "interactive"
+    },
+    {
+      "code": "transparent-overlay",
+      "label": "Transparent Overlay",
+      "category": "overlay"
+    },
+    {
+      "code": "chat-input",
+      "label": "Chat Composer Input",
+      "category": "input"
+    },
+    {
+      "code": "password-input",
+      "label": "Password Field",
+      "category": "sensitive"
+    },
+    {
+      "code": "vault-card",
+      "label": "Private Vault Card",
+      "category": "sensitive"
+    },
+    {
+      "code": "latest-reply",
+      "label": "Latest Agent Reply Anchor",
+      "category": "chat"
+    },
+    {
+      "code": "floating-panel",
+      "label": "Floating Inspector Panel",
+      "category": "window"
+    }
+  ],
+  "coverage": {
+    "sourcesPresent": [
+      "tsx_l1"
+    ],
+    "supportedEvents": [
+      "surface_lifecycle",
+      "register_node",
+      "update_node",
+      "unregister_node",
+      "viewport_insets",
+      "scroll",
+      "touch",
+      "activation",
+      "pointer",
+      "input_state",
+      "mark",
+      "native_snapshot",
+      "keyframe",
+      "gap"
+    ],
+    "placeholderKinds": {},
+    "skippedItems": 0,
     "notes": [
-      "ScrollBy items are not accumulated; absolute platform scroll offsets are authoritative.",
-      "GPU shaders, images, WebViews, and MaskSubtree interiors are redacted to placeholders.",
-      "Screen compositing completion is unknown; only engine commit and platform applied are attested."
+      "0-Patch v3.0 architecture: zero host NSH source patches required.",
+      "Production v3 does not fabricate unavailable engine MountBatch commit-to-apply latency.",
+      "All L1/L2 coordinates and sensitive inputs pass through per-(surface_id, epoch) redaction before crossing threads."
     ]
   },
   "integrity": {
     "status": "complete",
     "gapCount": 0,
     "lostOps": 0,
-    "committedBatches": 10,
-    "appliedBatches": 10,
-    "evictedCheckpoints": 0,
-    "eventCount": 60,
-    "eventsChecksum": "1a21c431701c32b3",
+    "evictedKeyframes": 0,
+    "eventCount": 41,
+    "eventsChecksum": "11e94300b53a6ef5",
     "segmentChecksums": [
       {
         "startSeq": 1,
-        "endSeq": 60,
-        "eventCount": 60,
-        "byteLen": 25135,
-        "fnv1a64": "1a21c431701c32b3"
+        "endSeq": 41,
+        "eventCount": 41,
+        "byteLen": 17156,
+        "fnv1a64": "11e94300b53a6ef5"
       }
     ],
     "stopReason": null
@@ -126,569 +254,48 @@
   "events": [
     {
       "seq": 1,
-      "tUs": 0,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "commit",
-      "batch": 1,
-      "ops": [
-        {
-          "op": "create",
-          "id": 10,
-          "kind": "view",
-          "privacy": "mask_text",
-          "gen": 1
-        },
-        {
-          "op": "insert",
-          "parent": 1,
-          "child": 10
-        },
-        {
-          "op": "create",
-          "id": 20,
-          "kind": "view",
-          "privacy": "mask_text",
-          "gen": 2
-        },
-        {
-          "op": "insert",
-          "parent": 10,
-          "child": 20
-        },
-        {
-          "op": "create",
-          "id": 21,
-          "kind": "text",
-          "privacy": "safe_static",
-          "gen": 3
-        },
-        {
-          "op": "insert",
-          "parent": 20,
-          "child": 21
-        },
-        {
-          "op": "create",
-          "id": 23,
-          "kind": "text",
-          "privacy": "safe_static",
-          "gen": 4
-        },
-        {
-          "op": "insert",
-          "parent": 20,
-          "child": 23
-        },
-        {
-          "op": "create",
-          "id": 25,
-          "kind": "view",
-          "privacy": "mask_text",
-          "gen": 5
-        },
-        {
-          "op": "insert",
-          "parent": 20,
-          "child": 25
-        },
-        {
-          "op": "create",
-          "id": 26,
-          "kind": "text",
-          "privacy": "safe_static",
-          "gen": 6
-        },
-        {
-          "op": "insert",
-          "parent": 25,
-          "child": 26
-        },
-        {
-          "op": "create",
-          "id": 30,
-          "kind": "scroll",
-          "privacy": "mask_text",
-          "gen": 7
-        },
-        {
-          "op": "insert",
-          "parent": 10,
-          "child": 30
-        },
-        {
-          "op": "create",
-          "id": 90,
-          "kind": "view",
-          "privacy": "mask_text",
-          "gen": 8
-        },
-        {
-          "op": "insert",
-          "parent": 10,
-          "child": 90
-        },
-        {
-          "op": "create",
-          "id": 91,
-          "kind": "input",
-          "privacy": "mask_text",
-          "gen": 9
-        },
-        {
-          "op": "insert",
-          "parent": 90,
-          "child": 91
-        },
-        {
-          "op": "create",
-          "id": 92,
-          "kind": "view",
-          "privacy": "mask_text",
-          "gen": 10
-        },
-        {
-          "op": "insert",
-          "parent": 90,
-          "child": 92
-        },
-        {
-          "op": "create",
-          "id": 93,
-          "kind": "text",
-          "privacy": "safe_static",
-          "gen": 11
-        },
-        {
-          "op": "insert",
-          "parent": 92,
-          "child": 93
-        },
-        {
-          "op": "style",
-          "id": 10,
-          "bg": "#0B0E14FF",
-          "radius": 0.0,
-          "opacity": 1.0,
-          "overflow_hidden": false,
-          "hidden": false,
-          "border_width": 0.0
-        },
-        {
-          "op": "style",
-          "id": 20,
-          "bg": "#131823FF",
-          "radius": 0.0,
-          "opacity": 1.0,
-          "overflow_hidden": false,
-          "hidden": false,
-          "border_color": "#000000FF",
-          "border_width": 1.0
-        },
-        {
-          "op": "style",
-          "id": 23,
-          "bg": "#133829FF",
-          "radius": 11.0,
-          "opacity": 1.0,
-          "overflow_hidden": false,
-          "hidden": false,
-          "border_width": 0.0
-        },
-        {
-          "op": "style",
-          "id": 25,
-          "bg": "#3B1F2BFF",
-          "radius": 15.0,
-          "opacity": 1.0,
-          "overflow_hidden": false,
-          "hidden": false,
-          "border_width": 0.0
-        },
-        {
-          "op": "style",
-          "id": 30,
-          "radius": 0.0,
-          "opacity": 1.0,
-          "overflow_hidden": true,
-          "hidden": false,
-          "border_width": 0.0
-        },
-        {
-          "op": "style",
-          "id": 90,
-          "bg": "#131823FF",
-          "radius": 0.0,
-          "opacity": 1.0,
-          "overflow_hidden": false,
-          "hidden": false,
-          "border_color": "#242C3DFF",
-          "border_width": 1.0
-        },
-        {
-          "op": "style",
-          "id": 91,
-          "bg": "#1B2232FF",
-          "radius": 20.0,
-          "opacity": 1.0,
-          "overflow_hidden": false,
-          "hidden": false,
-          "border_width": 0.0
-        },
-        {
-          "op": "input",
-          "id": 91,
-          "len": 0,
-          "composing": false,
-          "secure": false
-        },
-        {
-          "op": "style",
-          "id": 92,
-          "bg": "#2563EBFF",
-          "radius": 20.0,
-          "opacity": 1.0,
-          "overflow_hidden": false,
-          "hidden": false,
-          "border_width": 0.0
-        },
-        {
-          "op": "frame",
-          "id": 10,
-          "x": 0.0,
-          "y": 0.0,
-          "w": 390.0,
-          "h": 844.0
-        },
-        {
-          "op": "frame",
-          "id": 20,
-          "x": 0.0,
-          "y": 47.0,
-          "w": 390.0,
-          "h": 54.0
-        },
-        {
-          "op": "frame",
-          "id": 21,
-          "x": 16.0,
-          "y": 15.0,
-          "w": 120.0,
-          "h": 24.0
-        },
-        {
-          "op": "frame",
-          "id": 23,
-          "x": 184.0,
-          "y": 16.0,
-          "w": 58.0,
-          "h": 22.0
-        },
-        {
-          "op": "frame",
-          "id": 25,
-          "x": 290.0,
-          "y": 12.0,
-          "w": 84.0,
-          "h": 30.0
-        },
-        {
-          "op": "frame",
-          "id": 26,
-          "x": 8.0,
-          "y": 6.0,
-          "w": 68.0,
-          "h": 18.0
-        },
-        {
-          "op": "frame",
-          "id": 30,
-          "x": 0.0,
-          "y": 101.0,
-          "w": 390.0,
-          "h": 655.0
-        },
-        {
-          "op": "scroll_content",
-          "id": 30,
-          "w": 390.0,
-          "h": 168.0
-        },
-        {
-          "op": "frame",
-          "id": 90,
-          "x": 0.0,
-          "y": 756.0,
-          "w": 390.0,
-          "h": 64.0
-        },
-        {
-          "op": "frame",
-          "id": 91,
-          "x": 14.0,
-          "y": 13.0,
-          "w": 282.0,
-          "h": 40.0
-        },
-        {
-          "op": "frame",
-          "id": 92,
-          "x": 306.0,
-          "y": 13.0,
-          "w": 70.0,
-          "h": 40.0
-        },
-        {
-          "op": "frame",
-          "id": 93,
-          "x": 17.0,
-          "y": 10.0,
-          "w": 36.0,
-          "h": 20.0
-        },
-        {
-          "op": "create",
-          "id": 31,
-          "kind": "view",
-          "privacy": "mask_text",
-          "gen": 12
-        },
-        {
-          "op": "frame",
-          "id": 31,
-          "x": 14.0,
-          "y": 14.0,
-          "w": 292.0,
-          "h": 74.0
-        },
-        {
-          "op": "insert",
-          "parent": 30,
-          "child": 31
-        },
-        {
-          "op": "create",
-          "id": 40,
-          "kind": "view",
-          "privacy": "mask_subtree",
-          "gen": 13
-        },
-        {
-          "op": "placeholder",
-          "id": 40,
-          "control": "sensitive_subtree",
-          "reason": "MaskSubtree policy stripped inner hierarchy and fine taps"
-        },
-        {
-          "op": "frame",
-          "id": 40,
-          "x": 14.0,
-          "y": 100.0,
-          "w": 362.0,
-          "h": 68.0
-        },
-        {
-          "op": "insert",
-          "parent": 30,
-          "child": 40
-        },
-        {
-          "op": "create",
-          "id": 32,
-          "kind": "text",
-          "privacy": "safe_static",
-          "gen": 14
-        },
-        {
-          "op": "frame",
-          "id": 32,
-          "x": 12.0,
-          "y": 10.0,
-          "w": 56.0,
-          "h": 16.0
-        },
-        {
-          "op": "insert",
-          "parent": 31,
-          "child": 32
-        },
-        {
-          "op": "create",
-          "id": 34,
-          "kind": "text",
-          "privacy": "mask_text",
-          "gen": 15
-        },
-        {
-          "op": "frame",
-          "id": 34,
-          "x": 12.0,
-          "y": 32.0,
-          "w": 264.0,
-          "h": 34.0
-        },
-        {
-          "op": "insert",
-          "parent": 31,
-          "child": 34
-        },
-        {
-          "op": "text",
-          "id": 21,
-          "display": "Super-LOOI",
-          "masked": false,
-          "char_len": 10,
-          "style": {
-            "color": "#000000FF",
-            "fontSize": 14.0,
-            "fontWeight": 400,
-            "textAlign": "left",
-            "noWrap": false
-          }
-        },
-        {
-          "op": "text",
-          "id": 23,
-          "display": "Online",
-          "masked": false,
-          "char_len": 6,
-          "style": {
-            "color": "#000000FF",
-            "fontSize": 14.0,
-            "fontWeight": 400,
-            "textAlign": "left",
-            "noWrap": false
-          }
-        },
-        {
-          "op": "text",
-          "id": 26,
-          "display": "标记问题",
-          "masked": false,
-          "char_len": 4,
-          "style": {
-            "color": "#000000FF",
-            "fontSize": 14.0,
-            "fontWeight": 400,
-            "textAlign": "left",
-            "noWrap": false
-          }
-        },
-        {
-          "op": "text",
-          "id": 93,
-          "display": "发送",
-          "masked": false,
-          "char_len": 2,
-          "style": {
-            "color": "#000000FF",
-            "fontSize": 14.0,
-            "fontWeight": 400,
-            "textAlign": "left",
-            "noWrap": false
-          }
-        },
-        {
-          "op": "style",
-          "id": 31,
-          "bg": "#182030FF",
-          "radius": 16.0,
-          "opacity": 1.0,
-          "overflow_hidden": false,
-          "hidden": false,
-          "border_width": 0.0
-        },
-        {
-          "op": "style",
-          "id": 40,
-          "bg": "#1E1B2EFF",
-          "radius": 14.0,
-          "opacity": 1.0,
-          "overflow_hidden": false,
-          "hidden": false,
-          "border_color": "#4C3F78FF",
-          "border_width": 1.0
-        },
-        {
-          "op": "text",
-          "id": 32,
-          "display": "Agent",
-          "masked": false,
-          "char_len": 5,
-          "style": {
-            "color": "#000000FF",
-            "fontSize": 14.0,
-            "fontWeight": 400,
-            "textAlign": "left",
-            "noWrap": false
-          }
-        },
-        {
-          "op": "text",
-          "id": 34,
-          "display": "[MASKED · 49 chars]",
-          "masked": true,
-          "char_len": 49,
-          "style": {
-            "color": "#000000FF",
-            "fontSize": 14.0,
-            "fontWeight": 400,
-            "textAlign": "left",
-            "noWrap": false
-          }
-        },
-        {
-          "op": "tree_order",
-          "order": [
-            1,
-            10,
-            20,
-            21,
-            23,
-            25,
-            26,
-            30,
-            31,
-            32,
-            34,
-            40,
-            90,
-            91,
-            92,
-            93
-          ]
-        }
-      ],
-      "skipped": 13
-    },
-    {
-      "seq": 2,
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
       "tUs": 0,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "checkpoint",
+      "kind": "keyframe",
       "state": {
-        "root": 1,
+        "surfaceId": 1,
+        "windowInstance": 1,
+        "spaceId": 1,
+        "root": 0,
         "epoch": 1,
         "viewport": {
           "w": 390.0,
           "h": 844.0,
-          "inset": [
-            47.0,
-            0.0,
-            34.0,
-            0.0
-          ]
+          "insets": {
+            "safeArea": [
+              47.0,
+              0.0,
+              34.0,
+              0.0
+            ],
+            "keyboard": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "scaleFactor": 3.0
         },
         "nodes": {
-          "1": {
-            "id": 1,
-            "gen": 0,
+          "0": {
+            "id": 0,
+            "gen": 1,
             "kind": "root",
             "privacy": "mask_text",
-            "children": [
-              10
-            ],
+            "roleCode": "surface_root",
+            "children": [],
             "frame": [
               0.0,
               0.0,
@@ -702,2014 +309,1277 @@
               "hidden": false,
               "borderWidth": 0.0
             },
+            "pointerEvents": "auto",
             "textMasked": false,
-            "textCharLen": 0,
             "scrollOffset": [
               0.0,
               0.0
             ],
             "createdSeq": 0,
-            "lastChangeSeq": 1,
-            "lastChangeBatch": 1
-          },
-          "10": {
-            "id": 10,
-            "gen": 1,
-            "kind": "view",
-            "privacy": "mask_text",
-            "parent": 1,
-            "children": [
-              20,
-              30,
-              90
-            ],
-            "frame": [
-              0.0,
-              0.0,
-              390.0,
-              844.0
-            ],
-            "style": {
-              "bg": "#0B0E14FF",
-              "radius": 0.0,
-              "opacity": 1.0,
-              "overflowHidden": false,
-              "hidden": false,
-              "borderWidth": 0.0
-            },
-            "textMasked": false,
-            "textCharLen": 0,
-            "scrollOffset": [
-              0.0,
-              0.0
-            ],
-            "createdSeq": 1,
-            "lastChangeSeq": 1,
-            "lastChangeBatch": 1
-          },
-          "20": {
-            "id": 20,
-            "gen": 2,
-            "kind": "view",
-            "privacy": "mask_text",
-            "parent": 10,
-            "children": [
-              21,
-              23,
-              25
-            ],
-            "frame": [
-              0.0,
-              47.0,
-              390.0,
-              54.0
-            ],
-            "style": {
-              "bg": "#131823FF",
-              "radius": 0.0,
-              "opacity": 1.0,
-              "overflowHidden": false,
-              "hidden": false,
-              "borderColor": "#000000FF",
-              "borderWidth": 1.0
-            },
-            "textMasked": false,
-            "textCharLen": 0,
-            "scrollOffset": [
-              0.0,
-              0.0
-            ],
-            "createdSeq": 1,
-            "lastChangeSeq": 1,
-            "lastChangeBatch": 1
-          },
-          "21": {
-            "id": 21,
-            "gen": 3,
-            "kind": "text",
-            "privacy": "safe_static",
-            "parent": 20,
-            "children": [],
-            "frame": [
-              16.0,
-              15.0,
-              120.0,
-              24.0
-            ],
-            "style": {
-              "radius": 0.0,
-              "opacity": 1.0,
-              "overflowHidden": false,
-              "hidden": false,
-              "borderWidth": 0.0
-            },
-            "text": "Super-LOOI",
-            "textMasked": false,
-            "textCharLen": 10,
-            "textStyle": {
-              "color": "#000000FF",
-              "fontSize": 14.0,
-              "fontWeight": 400,
-              "textAlign": "left",
-              "noWrap": false
-            },
-            "scrollOffset": [
-              0.0,
-              0.0
-            ],
-            "createdSeq": 1,
-            "lastChangeSeq": 1,
-            "lastChangeBatch": 1
-          },
-          "23": {
-            "id": 23,
-            "gen": 4,
-            "kind": "text",
-            "privacy": "safe_static",
-            "parent": 20,
-            "children": [],
-            "frame": [
-              184.0,
-              16.0,
-              58.0,
-              22.0
-            ],
-            "style": {
-              "bg": "#133829FF",
-              "radius": 11.0,
-              "opacity": 1.0,
-              "overflowHidden": false,
-              "hidden": false,
-              "borderWidth": 0.0
-            },
-            "text": "Online",
-            "textMasked": false,
-            "textCharLen": 6,
-            "textStyle": {
-              "color": "#000000FF",
-              "fontSize": 14.0,
-              "fontWeight": 400,
-              "textAlign": "left",
-              "noWrap": false
-            },
-            "scrollOffset": [
-              0.0,
-              0.0
-            ],
-            "createdSeq": 1,
-            "lastChangeSeq": 1,
-            "lastChangeBatch": 1
-          },
-          "25": {
-            "id": 25,
-            "gen": 5,
-            "kind": "view",
-            "privacy": "mask_text",
-            "parent": 20,
-            "children": [
-              26
-            ],
-            "frame": [
-              290.0,
-              12.0,
-              84.0,
-              30.0
-            ],
-            "style": {
-              "bg": "#3B1F2BFF",
-              "radius": 15.0,
-              "opacity": 1.0,
-              "overflowHidden": false,
-              "hidden": false,
-              "borderWidth": 0.0
-            },
-            "textMasked": false,
-            "textCharLen": 0,
-            "scrollOffset": [
-              0.0,
-              0.0
-            ],
-            "createdSeq": 1,
-            "lastChangeSeq": 1,
-            "lastChangeBatch": 1
-          },
-          "26": {
-            "id": 26,
-            "gen": 6,
-            "kind": "text",
-            "privacy": "safe_static",
-            "parent": 25,
-            "children": [],
-            "frame": [
-              8.0,
-              6.0,
-              68.0,
-              18.0
-            ],
-            "style": {
-              "radius": 0.0,
-              "opacity": 1.0,
-              "overflowHidden": false,
-              "hidden": false,
-              "borderWidth": 0.0
-            },
-            "text": "标记问题",
-            "textMasked": false,
-            "textCharLen": 4,
-            "textStyle": {
-              "color": "#000000FF",
-              "fontSize": 14.0,
-              "fontWeight": 400,
-              "textAlign": "left",
-              "noWrap": false
-            },
-            "scrollOffset": [
-              0.0,
-              0.0
-            ],
-            "createdSeq": 1,
-            "lastChangeSeq": 1,
-            "lastChangeBatch": 1
-          },
-          "30": {
-            "id": 30,
-            "gen": 7,
-            "kind": "scroll",
-            "privacy": "mask_text",
-            "parent": 10,
-            "children": [
-              31,
-              40
-            ],
-            "frame": [
-              0.0,
-              101.0,
-              390.0,
-              655.0
-            ],
-            "style": {
-              "radius": 0.0,
-              "opacity": 1.0,
-              "overflowHidden": true,
-              "hidden": false,
-              "borderWidth": 0.0
-            },
-            "textMasked": false,
-            "textCharLen": 0,
-            "scrollContent": [
-              390.0,
-              168.0
-            ],
-            "scrollOffset": [
-              0.0,
-              0.0
-            ],
-            "createdSeq": 1,
-            "lastChangeSeq": 1,
-            "lastChangeBatch": 1
-          },
-          "31": {
-            "id": 31,
-            "gen": 12,
-            "kind": "view",
-            "privacy": "mask_text",
-            "parent": 30,
-            "children": [
-              32,
-              34
-            ],
-            "frame": [
-              14.0,
-              14.0,
-              292.0,
-              74.0
-            ],
-            "style": {
-              "bg": "#182030FF",
-              "radius": 16.0,
-              "opacity": 1.0,
-              "overflowHidden": false,
-              "hidden": false,
-              "borderWidth": 0.0
-            },
-            "textMasked": false,
-            "textCharLen": 0,
-            "scrollOffset": [
-              0.0,
-              0.0
-            ],
-            "createdSeq": 1,
-            "lastChangeSeq": 1,
-            "lastChangeBatch": 1
-          },
-          "32": {
-            "id": 32,
-            "gen": 14,
-            "kind": "text",
-            "privacy": "safe_static",
-            "parent": 31,
-            "children": [],
-            "frame": [
-              12.0,
-              10.0,
-              56.0,
-              16.0
-            ],
-            "style": {
-              "radius": 0.0,
-              "opacity": 1.0,
-              "overflowHidden": false,
-              "hidden": false,
-              "borderWidth": 0.0
-            },
-            "text": "Agent",
-            "textMasked": false,
-            "textCharLen": 5,
-            "textStyle": {
-              "color": "#000000FF",
-              "fontSize": 14.0,
-              "fontWeight": 400,
-              "textAlign": "left",
-              "noWrap": false
-            },
-            "scrollOffset": [
-              0.0,
-              0.0
-            ],
-            "createdSeq": 1,
-            "lastChangeSeq": 1,
-            "lastChangeBatch": 1
-          },
-          "34": {
-            "id": 34,
-            "gen": 15,
-            "kind": "text",
-            "privacy": "mask_text",
-            "parent": 31,
-            "children": [],
-            "frame": [
-              12.0,
-              32.0,
-              264.0,
-              34.0
-            ],
-            "style": {
-              "radius": 0.0,
-              "opacity": 1.0,
-              "overflowHidden": false,
-              "hidden": false,
-              "borderWidth": 0.0
-            },
-            "text": "[MASKED · 49 chars]",
-            "textMasked": true,
-            "textCharLen": 49,
-            "textStyle": {
-              "color": "#000000FF",
-              "fontSize": 14.0,
-              "fontWeight": 400,
-              "textAlign": "left",
-              "noWrap": false
-            },
-            "scrollOffset": [
-              0.0,
-              0.0
-            ],
-            "createdSeq": 1,
-            "lastChangeSeq": 1,
-            "lastChangeBatch": 1
-          },
-          "40": {
-            "id": 40,
-            "gen": 13,
-            "kind": "view",
-            "privacy": "mask_subtree",
-            "parent": 30,
-            "children": [],
-            "frame": [
-              14.0,
-              100.0,
-              362.0,
-              68.0
-            ],
-            "style": {
-              "bg": "#1E1B2EFF",
-              "radius": 14.0,
-              "opacity": 1.0,
-              "overflowHidden": false,
-              "hidden": false,
-              "borderColor": "#4C3F78FF",
-              "borderWidth": 1.0
-            },
-            "textMasked": false,
-            "textCharLen": 0,
-            "scrollOffset": [
-              0.0,
-              0.0
-            ],
-            "placeholder": {
-              "control": "sensitive_subtree",
-              "reason": "MaskSubtree policy stripped inner hierarchy and fine taps"
-            },
-            "createdSeq": 1,
-            "lastChangeSeq": 1,
-            "lastChangeBatch": 1
-          },
-          "90": {
-            "id": 90,
-            "gen": 8,
-            "kind": "view",
-            "privacy": "mask_text",
-            "parent": 10,
-            "children": [
-              91,
-              92
-            ],
-            "frame": [
-              0.0,
-              756.0,
-              390.0,
-              64.0
-            ],
-            "style": {
-              "bg": "#131823FF",
-              "radius": 0.0,
-              "opacity": 1.0,
-              "overflowHidden": false,
-              "hidden": false,
-              "borderColor": "#242C3DFF",
-              "borderWidth": 1.0
-            },
-            "textMasked": false,
-            "textCharLen": 0,
-            "scrollOffset": [
-              0.0,
-              0.0
-            ],
-            "createdSeq": 1,
-            "lastChangeSeq": 1,
-            "lastChangeBatch": 1
-          },
-          "91": {
-            "id": 91,
-            "gen": 9,
-            "kind": "input",
-            "privacy": "mask_text",
-            "parent": 90,
-            "children": [],
-            "frame": [
-              14.0,
-              13.0,
-              282.0,
-              40.0
-            ],
-            "style": {
-              "bg": "#1B2232FF",
-              "radius": 20.0,
-              "opacity": 1.0,
-              "overflowHidden": false,
-              "hidden": false,
-              "borderWidth": 0.0
-            },
-            "textMasked": false,
-            "textCharLen": 0,
-            "inputState": {
-              "len": 0,
-              "composing": false,
-              "secure": false
-            },
-            "scrollOffset": [
-              0.0,
-              0.0
-            ],
-            "createdSeq": 1,
-            "lastChangeSeq": 1,
-            "lastChangeBatch": 1
-          },
-          "92": {
-            "id": 92,
-            "gen": 10,
-            "kind": "view",
-            "privacy": "mask_text",
-            "parent": 90,
-            "children": [
-              93
-            ],
-            "frame": [
-              306.0,
-              13.0,
-              70.0,
-              40.0
-            ],
-            "style": {
-              "bg": "#2563EBFF",
-              "radius": 20.0,
-              "opacity": 1.0,
-              "overflowHidden": false,
-              "hidden": false,
-              "borderWidth": 0.0
-            },
-            "textMasked": false,
-            "textCharLen": 0,
-            "scrollOffset": [
-              0.0,
-              0.0
-            ],
-            "createdSeq": 1,
-            "lastChangeSeq": 1,
-            "lastChangeBatch": 1
-          },
-          "93": {
-            "id": 93,
-            "gen": 11,
-            "kind": "text",
-            "privacy": "safe_static",
-            "parent": 92,
-            "children": [],
-            "frame": [
-              17.0,
-              10.0,
-              36.0,
-              20.0
-            ],
-            "style": {
-              "radius": 0.0,
-              "opacity": 1.0,
-              "overflowHidden": false,
-              "hidden": false,
-              "borderWidth": 0.0
-            },
-            "text": "发送",
-            "textMasked": false,
-            "textCharLen": 2,
-            "textStyle": {
-              "color": "#000000FF",
-              "fontSize": 14.0,
-              "fontWeight": 400,
-              "textAlign": "left",
-              "noWrap": false
-            },
-            "scrollOffset": [
-              0.0,
-              0.0
-            ],
-            "createdSeq": 1,
-            "lastChangeSeq": 1,
-            "lastChangeBatch": 1
+            "lastChangeSeq": 0
           }
         },
         "treeOrder": [
-          1,
-          10,
-          20,
-          21,
-          23,
-          25,
-          26,
-          30,
-          31,
-          32,
-          34,
-          40,
-          90,
-          91,
-          92,
-          93
+          0
         ],
-        "unappliedBatches": [
-          1
-        ],
-        "appliedBatches": [],
-        "nextGen": 16,
+        "nextGen": 2,
         "corrupted": false
       },
-      "throughSeq": 1
+      "throughSeq": 0,
+      "partial": false
+    },
+    {
+      "seq": 2,
+      "surfaceId": 1,
+      "epoch": 1,
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 0,
+      "kind": "register_node",
+      "node_id": 10,
+      "generation": 1,
+      "parent": 0,
+      "view_kind": "view",
+      "role_code": "surface_root",
+      "test_id_code": "chat-root",
+      "privacy": "safe_static",
+      "frame": [
+        0.0,
+        0.0,
+        390.0,
+        844.0
+      ],
+      "style": {
+        "bg": "#0B0E14FF",
+        "radius": 0.0,
+        "opacity": 1.0,
+        "overflowHidden": false,
+        "hidden": false,
+        "borderWidth": 0.0
+      },
+      "pointer_events": "auto"
     },
     {
       "seq": 3,
-      "tUs": 14000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "applied",
-      "batches": [
-        1
-      ]
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 0,
+      "kind": "register_node",
+      "node_id": 20,
+      "generation": 1,
+      "parent": 10,
+      "view_kind": "view",
+      "role_code": "header",
+      "privacy": "safe_static",
+      "frame": [
+        0.0,
+        47.0,
+        390.0,
+        54.0
+      ],
+      "style": {
+        "bg": "#131823FF",
+        "radius": 0.0,
+        "opacity": 1.0,
+        "overflowHidden": false,
+        "hidden": false,
+        "borderColor": "#232B3DFF",
+        "borderWidth": 1.0
+      },
+      "pointer_events": "auto"
     },
     {
       "seq": 4,
-      "tUs": 420000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "pointer",
-      "x": 72.0,
-      "y": 132.0,
-      "phase": "move",
-      "masked": false
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 0,
+      "kind": "register_node",
+      "node_id": 21,
+      "generation": 1,
+      "parent": 20,
+      "view_kind": "text",
+      "role_code": "title",
+      "test_id_code": "nsh-replay:safe-static",
+      "privacy": "safe_static",
+      "frame": [
+        16.0,
+        14.0,
+        140.0,
+        24.0
+      ],
+      "style": {
+        "radius": 0.0,
+        "opacity": 1.0,
+        "overflowHidden": false,
+        "hidden": false,
+        "borderWidth": 0.0
+      },
+      "text": {
+        "display": "Super-LOOI",
+        "masked": false,
+        "style": {
+          "color": "#F8FAFCFF",
+          "fontSize": 16.0,
+          "fontWeight": 700,
+          "lineHeight": 22.0,
+          "noWrap": false
+        }
+      },
+      "pointer_events": "none"
     },
     {
       "seq": 5,
-      "tUs": 465000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "pointer",
-      "x": 90.0,
-      "y": 152.0,
-      "phase": "move",
-      "masked": false
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 0,
+      "kind": "register_node",
+      "node_id": 23,
+      "generation": 1,
+      "parent": 20,
+      "view_kind": "text",
+      "role_code": "status",
+      "test_id_code": "nsh-replay:safe-static",
+      "privacy": "safe_static",
+      "frame": [
+        152.0,
+        18.0,
+        64.0,
+        18.0
+      ],
+      "style": {
+        "radius": 0.0,
+        "opacity": 1.0,
+        "overflowHidden": false,
+        "hidden": false,
+        "borderWidth": 0.0
+      },
+      "text": {
+        "display": "Online",
+        "masked": false,
+        "style": {
+          "color": "#34D399FF",
+          "fontSize": 12.0,
+          "fontWeight": 600,
+          "lineHeight": 17.0,
+          "noWrap": false
+        }
+      },
+      "pointer_events": "none"
     },
     {
       "seq": 6,
-      "tUs": 515000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "pointer",
-      "x": 106.0,
-      "y": 174.0,
-      "phase": "move",
-      "masked": false
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 0,
+      "kind": "register_node",
+      "node_id": 25,
+      "generation": 1,
+      "parent": 20,
+      "view_kind": "button",
+      "role_code": "button",
+      "test_id_code": "bookmark-btn",
+      "privacy": "safe_static",
+      "frame": [
+        292.0,
+        11.0,
+        82.0,
+        32.0
+      ],
+      "style": {
+        "bg": "#291E12FF",
+        "radius": 8.0,
+        "opacity": 1.0,
+        "overflowHidden": false,
+        "hidden": false,
+        "borderColor": "#D97706FF",
+        "borderWidth": 1.0
+      },
+      "text": {
+        "display": "标记问题",
+        "masked": false,
+        "style": {
+          "color": "#FBBF24FF",
+          "fontSize": 12.0,
+          "fontWeight": 600,
+          "lineHeight": 17.0,
+          "noWrap": false
+        }
+      },
+      "pointer_events": "auto"
     },
     {
       "seq": 7,
-      "tUs": 700000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "tap",
-      "x": 195.0,
-      "y": 235.0,
-      "target": 40,
-      "masked": true
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 0,
+      "kind": "register_node",
+      "node_id": 30,
+      "generation": 1,
+      "parent": 10,
+      "view_kind": "scroll",
+      "role_code": "scroll_list",
+      "test_id_code": "chat-scroll",
+      "privacy": "safe_static",
+      "frame": [
+        0.0,
+        101.0,
+        390.0,
+        625.0
+      ],
+      "style": {
+        "bg": "#0B0E14FF",
+        "radius": 0.0,
+        "opacity": 1.0,
+        "overflowHidden": true,
+        "hidden": false,
+        "borderWidth": 0.0
+      },
+      "scroll_content": [
+        390.0,
+        620.0
+      ],
+      "pointer_events": "auto"
     },
     {
       "seq": 8,
-      "tUs": 820000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "pointer",
-      "x": 168.0,
-      "y": 420.0,
-      "phase": "move",
-      "masked": false
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 0,
+      "kind": "register_node",
+      "node_id": 40,
+      "generation": 1,
+      "parent": 30,
+      "view_kind": "view",
+      "role_code": "sensitive_vault",
+      "test_id_code": "vault-card",
+      "privacy": "mask_subtree",
+      "frame": [
+        16.0,
+        16.0,
+        358.0,
+        84.0
+      ],
+      "style": {
+        "bg": "#2A1F10FF",
+        "radius": 12.0,
+        "opacity": 1.0,
+        "overflowHidden": false,
+        "hidden": false,
+        "borderColor": "#F59E0BFF",
+        "borderWidth": 1.0
+      },
+      "text": {
+        "display": "[REDACTED SUBTREE]",
+        "masked": true,
+        "style": {
+          "color": "#FDE68AFF",
+          "fontSize": 12.0,
+          "fontWeight": 700,
+          "lineHeight": 17.0,
+          "noWrap": false
+        }
+      },
+      "pointer_events": "auto"
     },
     {
       "seq": 9,
-      "tUs": 865000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "pointer",
-      "x": 162.0,
-      "y": 540.0,
-      "phase": "move",
-      "masked": false
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 0,
+      "kind": "register_node",
+      "node_id": 95,
+      "generation": 1,
+      "parent": 30,
+      "view_kind": "input",
+      "role_code": "password_input",
+      "test_id_code": "password-input",
+      "privacy": "mask_text",
+      "frame": [
+        16.0,
+        114.0,
+        358.0,
+        42.0
+      ],
+      "style": {
+        "bg": "#161B26FF",
+        "radius": 10.0,
+        "opacity": 1.0,
+        "overflowHidden": false,
+        "hidden": false,
+        "borderColor": "#334155FF",
+        "borderWidth": 1.0
+      },
+      "pointer_events": "auto"
     },
     {
       "seq": 10,
-      "tUs": 915000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "pointer",
-      "x": 156.0,
-      "y": 665.0,
-      "phase": "move",
-      "masked": false
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 0,
+      "kind": "register_node",
+      "node_id": 50,
+      "generation": 1,
+      "parent": 30,
+      "view_kind": "view",
+      "role_code": "message_user",
+      "privacy": "mask_text",
+      "frame": [
+        72.0,
+        172.0,
+        302.0,
+        66.0
+      ],
+      "style": {
+        "bg": "#1D4ED8FF",
+        "radius": 14.0,
+        "opacity": 1.0,
+        "overflowHidden": false,
+        "hidden": false,
+        "borderWidth": 0.0
+      },
+      "text": {
+        "display": "[MASKED]",
+        "masked": true,
+        "style": {
+          "color": "#FFFFFFFF",
+          "fontSize": 13.0,
+          "fontWeight": 400,
+          "lineHeight": 18.0,
+          "noWrap": false
+        }
+      },
+      "pointer_events": "auto"
     },
     {
       "seq": 11,
-      "tUs": 960000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "pointer",
-      "x": 153.0,
-      "y": 742.0,
-      "phase": "move",
-      "masked": false
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 0,
+      "kind": "register_node",
+      "node_id": 53,
+      "generation": 1,
+      "parent": 30,
+      "view_kind": "view",
+      "role_code": "message_agent",
+      "privacy": "safe_static",
+      "frame": [
+        16.0,
+        252.0,
+        312.0,
+        96.0
+      ],
+      "style": {
+        "bg": "#161C29FF",
+        "radius": 14.0,
+        "opacity": 1.0,
+        "overflowHidden": false,
+        "hidden": false,
+        "borderColor": "#283449FF",
+        "borderWidth": 1.0
+      },
+      "text": {
+        "display": "Agent #1 · Done",
+        "masked": false,
+        "style": {
+          "color": "#93C5FDFF",
+          "fontSize": 12.0,
+          "fontWeight": 600,
+          "lineHeight": 17.0,
+          "noWrap": false
+        }
+      },
+      "pointer_events": "auto"
     },
     {
       "seq": 12,
-      "tUs": 1000000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "tap",
-      "x": 152.0,
-      "y": 774.0,
-      "target": 91,
-      "masked": false
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 0,
+      "kind": "register_node",
+      "node_id": 63,
+      "generation": 1,
+      "parent": 30,
+      "view_kind": "view",
+      "role_code": "message_agent",
+      "privacy": "safe_static",
+      "frame": [
+        16.0,
+        362.0,
+        312.0,
+        92.0
+      ],
+      "style": {
+        "bg": "#142236FF",
+        "radius": 14.0,
+        "opacity": 1.0,
+        "overflowHidden": false,
+        "hidden": false,
+        "borderColor": "#2563EBFF",
+        "borderWidth": 1.0
+      },
+      "text": {
+        "display": "Agent #2 · Done (returned first)",
+        "masked": false,
+        "style": {
+          "color": "#60A5FAFF",
+          "fontSize": 12.0,
+          "fontWeight": 600,
+          "lineHeight": 17.0,
+          "noWrap": false
+        }
+      },
+      "pointer_events": "auto"
     },
     {
       "seq": 13,
-      "tUs": 1120000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "viewport",
-      "w": 390.0,
-      "h": 844.0,
-      "inset": [
-        47.0,
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 0,
+      "kind": "register_node",
+      "node_id": 90,
+      "generation": 1,
+      "parent": 10,
+      "view_kind": "view",
+      "role_code": "composer",
+      "test_id_code": "chat-composer",
+      "privacy": "safe_static",
+      "frame": [
         0.0,
-        302.0,
-        0.0
-      ]
+        726.0,
+        390.0,
+        84.0
+      ],
+      "style": {
+        "bg": "#131823FF",
+        "radius": 0.0,
+        "opacity": 1.0,
+        "overflowHidden": false,
+        "hidden": false,
+        "borderColor": "#232B3DFF",
+        "borderWidth": 1.0
+      },
+      "pointer_events": "auto"
     },
     {
       "seq": 14,
-      "tUs": 1120000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "commit",
-      "batch": 2,
-      "ops": [
-        {
-          "op": "frame",
-          "id": 30,
-          "x": 0.0,
-          "y": 101.0,
-          "w": 390.0,
-          "h": 387.0
-        },
-        {
-          "op": "frame",
-          "id": 90,
-          "x": 0.0,
-          "y": 488.0,
-          "w": 390.0,
-          "h": 64.0
-        }
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 0,
+      "kind": "register_node",
+      "node_id": 91,
+      "generation": 1,
+      "parent": 90,
+      "view_kind": "input",
+      "role_code": "text_input",
+      "test_id_code": "chat-input",
+      "privacy": "mask_text",
+      "frame": [
+        14.0,
+        14.0,
+        282.0,
+        42.0
       ],
-      "skipped": 0
+      "style": {
+        "bg": "#0F141EFF",
+        "radius": 10.0,
+        "opacity": 1.0,
+        "overflowHidden": false,
+        "hidden": false,
+        "borderColor": "#334155FF",
+        "borderWidth": 1.0
+      },
+      "pointer_events": "auto"
     },
     {
       "seq": 15,
-      "tUs": 1131000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "applied",
-      "batches": [
-        2
-      ]
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 0,
+      "kind": "register_node",
+      "node_id": 4,
+      "generation": 1,
+      "parent": 90,
+      "view_kind": "button",
+      "role_code": "button",
+      "test_id_code": "send-btn",
+      "privacy": "safe_static",
+      "frame": [
+        306.0,
+        14.0,
+        70.0,
+        42.0
+      ],
+      "style": {
+        "bg": "#2563EBFF",
+        "radius": 10.0,
+        "opacity": 1.0,
+        "overflowHidden": false,
+        "hidden": false,
+        "borderWidth": 0.0
+      },
+      "text": {
+        "display": "发送",
+        "masked": false,
+        "style": {
+          "color": "#FFFFFFFF",
+          "fontSize": 13.0,
+          "fontWeight": 700,
+          "lineHeight": 18.0,
+          "noWrap": false
+        }
+      },
+      "pointer_events": "auto"
     },
     {
       "seq": 16,
-      "tUs": 1320000,
-      "surface": 1,
+      "surfaceId": 2,
       "epoch": 1,
-      "kind": "commit",
-      "batch": 3,
-      "ops": [
-        {
-          "op": "input",
-          "id": 91,
-          "len": 4,
-          "composing": true,
-          "secure": false
-        }
-      ],
-      "skipped": 0
+      "windowInstance": 2,
+      "spaceId": 2,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 600000,
+      "kind": "surface_lifecycle",
+      "action": "open",
+      "surface_kind": "floating_panel",
+      "label_code": "floating_panel",
+      "viewport": {
+        "w": 320.0,
+        "h": 240.0,
+        "insets": {
+          "safeArea": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "keyboard": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "scaleFactor": 2.0
+      }
     },
     {
       "seq": 17,
-      "tUs": 1328000,
-      "surface": 1,
+      "surfaceId": 2,
       "epoch": 1,
-      "kind": "applied",
-      "batches": [
-        3
-      ]
+      "windowInstance": 2,
+      "spaceId": 2,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 600000,
+      "kind": "keyframe",
+      "state": {
+        "surfaceId": 2,
+        "windowInstance": 2,
+        "spaceId": 2,
+        "root": 0,
+        "epoch": 1,
+        "viewport": {
+          "w": 320.0,
+          "h": 240.0,
+          "insets": {
+            "safeArea": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "keyboard": [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          },
+          "scaleFactor": 2.0
+        },
+        "nodes": {
+          "0": {
+            "id": 0,
+            "gen": 1,
+            "kind": "root",
+            "privacy": "mask_text",
+            "roleCode": "surface_root",
+            "children": [],
+            "frame": [
+              0.0,
+              0.0,
+              320.0,
+              240.0
+            ],
+            "style": {
+              "radius": 0.0,
+              "opacity": 1.0,
+              "overflowHidden": false,
+              "hidden": false,
+              "borderWidth": 0.0
+            },
+            "pointerEvents": "auto",
+            "textMasked": false,
+            "scrollOffset": [
+              0.0,
+              0.0
+            ],
+            "createdSeq": 0,
+            "lastChangeSeq": 16
+          }
+        },
+        "treeOrder": [
+          0
+        ],
+        "nextGen": 2,
+        "corrupted": false
+      },
+      "throughSeq": 16,
+      "partial": false
     },
     {
       "seq": 18,
-      "tUs": 1520000,
-      "surface": 1,
+      "surfaceId": 2,
       "epoch": 1,
-      "kind": "commit",
-      "batch": 4,
-      "ops": [
-        {
-          "op": "input",
-          "id": 91,
-          "len": 42,
-          "composing": false,
-          "secure": false
-        }
+      "windowInstance": 2,
+      "spaceId": 2,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 600000,
+      "kind": "register_node",
+      "node_id": 10,
+      "generation": 1,
+      "parent": 0,
+      "view_kind": "view",
+      "role_code": "surface_root",
+      "test_id_code": "floating-panel",
+      "privacy": "safe_static",
+      "frame": [
+        0.0,
+        0.0,
+        320.0,
+        240.0
       ],
-      "skipped": 0
+      "style": {
+        "bg": "#111827FF",
+        "radius": 14.0,
+        "opacity": 1.0,
+        "overflowHidden": false,
+        "hidden": false,
+        "borderColor": "#374151FF",
+        "borderWidth": 1.0
+      },
+      "pointer_events": "auto"
     },
     {
       "seq": 19,
-      "tUs": 1529000,
-      "surface": 1,
+      "surfaceId": 2,
       "epoch": 1,
-      "kind": "applied",
-      "batches": [
-        4
-      ]
+      "windowInstance": 2,
+      "spaceId": 2,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 600000,
+      "kind": "register_node",
+      "node_id": 11,
+      "generation": 1,
+      "parent": 10,
+      "view_kind": "text",
+      "role_code": "title",
+      "test_id_code": "nsh-replay:safe-static",
+      "privacy": "safe_static",
+      "frame": [
+        16.0,
+        16.0,
+        220.0,
+        24.0
+      ],
+      "style": {
+        "radius": 0.0,
+        "opacity": 1.0,
+        "overflowHidden": false,
+        "hidden": false,
+        "borderWidth": 0.0
+      },
+      "text": {
+        "display": "Floating Inspector",
+        "masked": false,
+        "style": {
+          "color": "#F9FAFBFF",
+          "fontSize": 15.0,
+          "fontWeight": 700,
+          "lineHeight": 21.0,
+          "noWrap": false
+        }
+      },
+      "pointer_events": "none"
     },
     {
       "seq": 20,
-      "tUs": 1640000,
-      "surface": 1,
+      "surfaceId": 2,
       "epoch": 1,
-      "kind": "pointer",
-      "x": 210.0,
-      "y": 518.0,
-      "phase": "move",
-      "masked": false
+      "windowInstance": 2,
+      "spaceId": 2,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 600000,
+      "kind": "register_node",
+      "node_id": 12,
+      "generation": 1,
+      "parent": 10,
+      "view_kind": "text",
+      "role_code": "status",
+      "test_id_code": "floating-status",
+      "privacy": "safe_static",
+      "frame": [
+        16.0,
+        52.0,
+        288.0,
+        48.0
+      ],
+      "style": {
+        "bg": "#1F2937FF",
+        "radius": 10.0,
+        "opacity": 1.0,
+        "overflowHidden": false,
+        "hidden": false,
+        "borderWidth": 0.0
+      },
+      "text": {
+        "display": "Surface #2 · Isolated",
+        "masked": false,
+        "style": {
+          "color": "#34D399FF",
+          "fontSize": 12.0,
+          "fontWeight": 600,
+          "lineHeight": 17.0,
+          "noWrap": false
+        }
+      },
+      "pointer_events": "none"
     },
     {
       "seq": 21,
-      "tUs": 1690000,
-      "surface": 1,
+      "surfaceId": 2,
       "epoch": 1,
-      "kind": "pointer",
-      "x": 268.0,
-      "y": 516.0,
-      "phase": "move",
-      "masked": false
+      "windowInstance": 2,
+      "spaceId": 2,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 600000,
+      "kind": "register_node",
+      "node_id": 4,
+      "generation": 1,
+      "parent": 10,
+      "view_kind": "button",
+      "role_code": "button",
+      "test_id_code": "floating-close-btn",
+      "privacy": "safe_static",
+      "frame": [
+        16.0,
+        174.0,
+        128.0,
+        40.0
+      ],
+      "style": {
+        "bg": "#059669FF",
+        "radius": 10.0,
+        "opacity": 1.0,
+        "overflowHidden": false,
+        "hidden": false,
+        "borderWidth": 0.0
+      },
+      "text": {
+        "display": "Sync Probe",
+        "masked": false,
+        "style": {
+          "color": "#FFFFFFFF",
+          "fontSize": 13.0,
+          "fontWeight": 600,
+          "lineHeight": 18.0,
+          "noWrap": false
+        }
+      },
+      "pointer_events": "auto"
     },
     {
       "seq": 22,
-      "tUs": 1745000,
-      "surface": 1,
+      "surfaceId": 2,
       "epoch": 1,
-      "kind": "pointer",
-      "x": 316.0,
-      "y": 514.0,
-      "phase": "move",
+      "windowInstance": 2,
+      "spaceId": 2,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 820000,
+      "kind": "touch",
+      "phase": "start",
+      "pointer_id": 1,
+      "x": 78.0,
+      "y": 194.0,
+      "local": [
+        62.0,
+        20.0
+      ],
+      "target": {
+        "nodeId": 4,
+        "generation": 1
+      },
+      "target_resolution": "node_ref_exact",
       "masked": false
     },
     {
       "seq": 23,
-      "tUs": 1800000,
-      "surface": 1,
+      "surfaceId": 2,
       "epoch": 1,
-      "kind": "tap",
-      "x": 341.0,
-      "y": 514.0,
-      "target": 92,
-      "masked": false
+      "windowInstance": 2,
+      "spaceId": 2,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 820000,
+      "kind": "activation",
+      "handler_node": {
+        "nodeId": 4,
+        "generation": 1
+      },
+      "target_node": {
+        "nodeId": 4,
+        "generation": 1
+      },
+      "action": "press"
     },
     {
       "seq": 24,
-      "tUs": 1800000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 1215000,
+      "kind": "input_state",
+      "node_id": 95,
+      "generation": 1,
+      "redacted": true,
+      "secure": true,
+      "ime_composing": false
+    },
+    {
+      "seq": 25,
+      "surfaceId": 1,
+      "epoch": 1,
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 1850000,
+      "kind": "touch",
+      "phase": "start",
+      "pointer_id": 1,
+      "x": 195.0,
+      "y": 159.0,
+      "target": {
+        "nodeId": 40,
+        "generation": 1
+      },
+      "target_resolution": "masked_container",
+      "masked": true
+    },
+    {
+      "seq": 26,
+      "surfaceId": 1,
+      "epoch": 1,
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 2250000,
       "kind": "mark",
       "namespace": "chat",
       "code": "send",
       "request": 1
     },
     {
-      "seq": 25,
-      "tUs": 1800000,
-      "surface": 1,
+      "seq": 27,
+      "surfaceId": 1,
       "epoch": 1,
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 2250000,
       "kind": "mark",
       "namespace": "agent",
       "code": "request_start",
       "request": 1
     },
     {
-      "seq": 26,
-      "tUs": 1800000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "commit",
-      "batch": 5,
-      "ops": [
-        {
-          "op": "create",
-          "id": 80,
-          "kind": "view",
-          "privacy": "mask_text",
-          "gen": 16
-        },
-        {
-          "op": "insert",
-          "parent": 10,
-          "child": 80
-        },
-        {
-          "op": "create",
-          "id": 81,
-          "kind": "text",
-          "privacy": "safe_static",
-          "gen": 17
-        },
-        {
-          "op": "insert",
-          "parent": 80,
-          "child": 81
-        },
-        {
-          "op": "input",
-          "id": 91,
-          "len": 0,
-          "composing": false,
-          "secure": false
-        },
-        {
-          "op": "style",
-          "id": 80,
-          "bg": "#1D4ED8E6",
-          "radius": 14.0,
-          "opacity": 1.0,
-          "overflow_hidden": false,
-          "hidden": false,
-          "border_width": 0.0
-        },
-        {
-          "op": "scroll_content",
-          "id": 30,
-          "w": 390.0,
-          "h": 324.0
-        },
-        {
-          "op": "frame",
-          "id": 80,
-          "x": 125.0,
-          "y": 112.0,
-          "w": 140.0,
-          "h": 28.0
-        },
-        {
-          "op": "frame",
-          "id": 81,
-          "x": 30.0,
-          "y": 6.0,
-          "w": 80.0,
-          "h": 16.0
-        },
-        {
-          "op": "create",
-          "id": 50,
-          "kind": "view",
-          "privacy": "mask_text",
-          "gen": 18
-        },
-        {
-          "op": "frame",
-          "id": 50,
-          "x": 136.0,
-          "y": 180.0,
-          "w": 240.0,
-          "h": 56.0
-        },
-        {
-          "op": "insert",
-          "parent": 30,
-          "child": 50
-        },
-        {
-          "op": "create",
-          "id": 53,
-          "kind": "view",
-          "privacy": "mask_text",
-          "gen": 19
-        },
-        {
-          "op": "frame",
-          "id": 53,
-          "x": 14.0,
-          "y": 248.0,
-          "w": 306.0,
-          "h": 76.0
-        },
-        {
-          "op": "insert",
-          "parent": 30,
-          "child": 53
-        },
-        {
-          "op": "create",
-          "id": 54,
-          "kind": "text",
-          "privacy": "safe_static",
-          "gen": 20
-        },
-        {
-          "op": "frame",
-          "id": 54,
-          "x": 12.0,
-          "y": 10.0,
-          "w": 160.0,
-          "h": 16.0
-        },
-        {
-          "op": "insert",
-          "parent": 53,
-          "child": 54
-        },
-        {
-          "op": "create",
-          "id": 56,
-          "kind": "text",
-          "privacy": "mask_text",
-          "gen": 21
-        },
-        {
-          "op": "frame",
-          "id": 56,
-          "x": 12.0,
-          "y": 32.0,
-          "w": 280.0,
-          "h": 36.0
-        },
-        {
-          "op": "insert",
-          "parent": 53,
-          "child": 56
-        },
-        {
-          "op": "create",
-          "id": 51,
-          "kind": "text",
-          "privacy": "mask_text",
-          "gen": 22
-        },
-        {
-          "op": "frame",
-          "id": 51,
-          "x": 12.0,
-          "y": 10.0,
-          "w": 216.0,
-          "h": 36.0
-        },
-        {
-          "op": "insert",
-          "parent": 50,
-          "child": 51
-        },
-        {
-          "op": "text",
-          "id": 81,
-          "display": "Sending...",
-          "masked": false,
-          "char_len": 10,
-          "style": {
-            "color": "#000000FF",
-            "fontSize": 14.0,
-            "fontWeight": 400,
-            "textAlign": "left",
-            "noWrap": false
-          }
-        },
-        {
-          "op": "style",
-          "id": 50,
-          "bg": "#2563EBFF",
-          "radius": 16.0,
-          "opacity": 1.0,
-          "overflow_hidden": false,
-          "hidden": false,
-          "border_width": 0.0
-        },
-        {
-          "op": "style",
-          "id": 53,
-          "bg": "#182030FF",
-          "radius": 16.0,
-          "opacity": 1.0,
-          "overflow_hidden": false,
-          "hidden": false,
-          "border_width": 0.0
-        },
-        {
-          "op": "text",
-          "id": 54,
-          "display": "Agent #1 · Streaming",
-          "masked": false,
-          "char_len": 20,
-          "style": {
-            "color": "#000000FF",
-            "fontSize": 14.0,
-            "fontWeight": 400,
-            "textAlign": "left",
-            "noWrap": false
-          }
-        },
-        {
-          "op": "text",
-          "id": 56,
-          "display": "[MASKED · 35 chars]",
-          "masked": true,
-          "char_len": 35,
-          "style": {
-            "color": "#000000FF",
-            "fontSize": 14.0,
-            "fontWeight": 400,
-            "textAlign": "left",
-            "noWrap": false
-          }
-        },
-        {
-          "op": "text",
-          "id": 51,
-          "display": "[MASKED · 42 chars]",
-          "masked": true,
-          "char_len": 42,
-          "style": {
-            "color": "#000000FF",
-            "fontSize": 14.0,
-            "fontWeight": 400,
-            "textAlign": "left",
-            "noWrap": false
-          }
-        },
-        {
-          "op": "tree_order",
-          "order": [
-            1,
-            10,
-            20,
-            21,
-            23,
-            25,
-            26,
-            30,
-            31,
-            32,
-            34,
-            40,
-            50,
-            51,
-            53,
-            54,
-            56,
-            90,
-            91,
-            92,
-            93,
-            80,
-            81
-          ]
-        }
-      ],
-      "skipped": 2
-    },
-    {
-      "seq": 27,
-      "tUs": 1814000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "applied",
-      "batches": [
-        5
-      ]
-    },
-    {
       "seq": 28,
-      "tUs": 2500000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "tap",
-      "x": 341.0,
-      "y": 514.0,
-      "target": 92,
-      "masked": false
-    },
-    {
-      "seq": 29,
-      "tUs": 2500000,
-      "surface": 1,
-      "epoch": 1,
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 2430000,
       "kind": "mark",
       "namespace": "chat",
       "code": "send",
+      "request": 2
+    },
+    {
+      "seq": 29,
+      "surfaceId": 1,
+      "epoch": 1,
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 2430000,
+      "kind": "mark",
+      "namespace": "agent",
+      "code": "request_start",
       "request": 2
     },
     {
       "seq": 30,
-      "tUs": 2500000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 2690000,
       "kind": "mark",
       "namespace": "agent",
-      "code": "request_start",
+      "code": "first_output",
       "request": 2
     },
     {
       "seq": 31,
-      "tUs": 2500000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "commit",
-      "batch": 6,
-      "ops": [
-        {
-          "op": "scroll_content",
-          "id": 30,
-          "w": 390.0,
-          "h": 476.0
-        },
-        {
-          "op": "create",
-          "id": 60,
-          "kind": "view",
-          "privacy": "mask_text",
-          "gen": 23
-        },
-        {
-          "op": "frame",
-          "id": 60,
-          "x": 156.0,
-          "y": 336.0,
-          "w": 220.0,
-          "h": 52.0
-        },
-        {
-          "op": "insert",
-          "parent": 30,
-          "child": 60
-        },
-        {
-          "op": "create",
-          "id": 63,
-          "kind": "view",
-          "privacy": "mask_text",
-          "gen": 24
-        },
-        {
-          "op": "frame",
-          "id": 63,
-          "x": 14.0,
-          "y": 400.0,
-          "w": 306.0,
-          "h": 76.0
-        },
-        {
-          "op": "insert",
-          "parent": 30,
-          "child": 63
-        },
-        {
-          "op": "create",
-          "id": 64,
-          "kind": "text",
-          "privacy": "safe_static",
-          "gen": 25
-        },
-        {
-          "op": "frame",
-          "id": 64,
-          "x": 12.0,
-          "y": 10.0,
-          "w": 170.0,
-          "h": 16.0
-        },
-        {
-          "op": "insert",
-          "parent": 63,
-          "child": 64
-        },
-        {
-          "op": "create",
-          "id": 66,
-          "kind": "text",
-          "privacy": "mask_text",
-          "gen": 26
-        },
-        {
-          "op": "frame",
-          "id": 66,
-          "x": 12.0,
-          "y": 32.0,
-          "w": 280.0,
-          "h": 36.0
-        },
-        {
-          "op": "insert",
-          "parent": 63,
-          "child": 66
-        },
-        {
-          "op": "create",
-          "id": 61,
-          "kind": "text",
-          "privacy": "mask_text",
-          "gen": 27
-        },
-        {
-          "op": "frame",
-          "id": 61,
-          "x": 12.0,
-          "y": 10.0,
-          "w": 196.0,
-          "h": 30.0
-        },
-        {
-          "op": "insert",
-          "parent": 60,
-          "child": 61
-        },
-        {
-          "op": "style",
-          "id": 60,
-          "bg": "#2563EBFF",
-          "radius": 16.0,
-          "opacity": 1.0,
-          "overflow_hidden": false,
-          "hidden": false,
-          "border_width": 0.0
-        },
-        {
-          "op": "style",
-          "id": 63,
-          "bg": "#172538FF",
-          "radius": 16.0,
-          "opacity": 1.0,
-          "overflow_hidden": false,
-          "hidden": false,
-          "border_width": 0.0
-        },
-        {
-          "op": "text",
-          "id": 64,
-          "display": "Agent #2 · Thinking...",
-          "masked": false,
-          "char_len": 22,
-          "style": {
-            "color": "#000000FF",
-            "fontSize": 14.0,
-            "fontWeight": 400,
-            "textAlign": "left",
-            "noWrap": false
-          }
-        },
-        {
-          "op": "text",
-          "id": 66,
-          "display": "[MASKED · 19 chars]",
-          "masked": true,
-          "char_len": 19,
-          "style": {
-            "color": "#000000FF",
-            "fontSize": 14.0,
-            "fontWeight": 400,
-            "textAlign": "left",
-            "noWrap": false
-          }
-        },
-        {
-          "op": "text",
-          "id": 61,
-          "display": "[MASKED · 10 chars]",
-          "masked": true,
-          "char_len": 10,
-          "style": {
-            "color": "#000000FF",
-            "fontSize": 14.0,
-            "fontWeight": 400,
-            "textAlign": "left",
-            "noWrap": false
-          }
-        },
-        {
-          "op": "tree_order",
-          "order": [
-            1,
-            10,
-            20,
-            21,
-            23,
-            25,
-            26,
-            30,
-            31,
-            32,
-            34,
-            40,
-            50,
-            51,
-            53,
-            54,
-            56,
-            60,
-            61,
-            63,
-            64,
-            66,
-            90,
-            91,
-            92,
-            93,
-            80,
-            81
-          ]
-        }
-      ],
-      "skipped": 1
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 3010000,
+      "kind": "mark",
+      "namespace": "agent",
+      "code": "finish",
+      "request": 2
     },
     {
       "seq": 32,
-      "tUs": 2513000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "applied",
-      "batches": [
-        6
-      ]
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 3250000,
+      "kind": "mark",
+      "namespace": "agent",
+      "code": "first_output",
+      "request": 1
     },
     {
       "seq": 33,
-      "tUs": 3200000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "mark",
-      "namespace": "agent",
-      "code": "first_output",
-      "request": 2
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 3630000,
+      "kind": "viewport_insets",
+      "viewport": {
+        "w": 390.0,
+        "h": 844.0,
+        "insets": {
+          "safeArea": [
+            47.0,
+            0.0,
+            34.0,
+            0.0
+          ],
+          "keyboard": [
+            0.0,
+            0.0,
+            302.0,
+            0.0
+          ]
+        },
+        "scaleFactor": 3.0
+      }
     },
     {
       "seq": 34,
-      "tUs": 3200000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "commit",
-      "batch": 7,
-      "ops": [
-        {
-          "op": "text",
-          "id": 64,
-          "display": "Agent #2 · Done (returned first)",
-          "masked": false,
-          "char_len": 32,
-          "style": {
-            "color": "#000000FF",
-            "fontSize": 14.0,
-            "fontWeight": 400,
-            "textAlign": "left",
-            "noWrap": false
-          }
-        },
-        {
-          "op": "text",
-          "id": 66,
-          "display": "[MASKED · 53 chars]",
-          "masked": true,
-          "char_len": 53,
-          "style": {
-            "color": "#000000FF",
-            "fontSize": 14.0,
-            "fontWeight": 400,
-            "textAlign": "left",
-            "noWrap": false
-          }
-        }
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 3630000,
+      "kind": "update_node",
+      "node_id": 30,
+      "generation": 1,
+      "scroll_content": [
+        390.0,
+        880.0
       ],
-      "skipped": 0
+      "privacy": "safe_static"
     },
     {
       "seq": 35,
-      "tUs": 3212000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "applied",
-      "batches": [
-        7
-      ]
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 3630000,
+      "kind": "register_node",
+      "node_id": 70,
+      "generation": 1,
+      "parent": 30,
+      "view_kind": "view",
+      "role_code": "message_anchor",
+      "test_id_code": "latest-reply",
+      "privacy": "safe_static",
+      "frame": [
+        16.0,
+        470.0,
+        326.0,
+        128.0
+      ],
+      "style": {
+        "bg": "#1E293BFF",
+        "radius": 14.0,
+        "opacity": 1.0,
+        "overflowHidden": false,
+        "hidden": false,
+        "borderColor": "#38BDF8FF",
+        "borderWidth": 1.5
+      },
+      "text": {
+        "display": "Agent #1 · Offscreen Reply",
+        "masked": false,
+        "style": {
+          "color": "#7DD3FCFF",
+          "fontSize": 12.0,
+          "fontWeight": 700,
+          "lineHeight": 17.0,
+          "noWrap": false
+        }
+      },
+      "pointer_events": "auto"
     },
     {
       "seq": 36,
-      "tUs": 3212000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 3630000,
       "kind": "mark",
       "namespace": "agent",
       "code": "finish",
-      "request": 2
+      "request": 1
     },
     {
       "seq": 37,
-      "tUs": 4300000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 5100000,
       "kind": "mark",
-      "namespace": "agent",
-      "code": "first_output",
-      "request": 1
+      "namespace": "qa",
+      "code": "bookmark"
     },
     {
       "seq": 38,
-      "tUs": 4300000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "commit",
-      "batch": 8,
-      "ops": [
-        {
-          "op": "scroll_content",
-          "id": 30,
-          "w": 390.0,
-          "h": 620.0
-        },
-        {
-          "op": "create",
-          "id": 70,
-          "kind": "view",
-          "privacy": "mask_text",
-          "gen": 28
-        },
-        {
-          "op": "frame",
-          "id": 70,
-          "x": 14.0,
-          "y": 488.0,
-          "w": 336.0,
-          "h": 132.0
-        },
-        {
-          "op": "insert",
-          "parent": 30,
-          "child": 70
-        },
-        {
-          "op": "create",
-          "id": 71,
-          "kind": "text",
-          "privacy": "safe_static",
-          "gen": 29
-        },
-        {
-          "op": "frame",
-          "id": 71,
-          "x": 13.0,
-          "y": 11.0,
-          "w": 200.0,
-          "h": 18.0
-        },
-        {
-          "op": "insert",
-          "parent": 70,
-          "child": 71
-        },
-        {
-          "op": "create",
-          "id": 73,
-          "kind": "text",
-          "privacy": "mask_text",
-          "gen": 30
-        },
-        {
-          "op": "frame",
-          "id": 73,
-          "x": 13.0,
-          "y": 37.0,
-          "w": 308.0,
-          "h": 34.0
-        },
-        {
-          "op": "insert",
-          "parent": 70,
-          "child": 73
-        },
-        {
-          "op": "create",
-          "id": 75,
-          "kind": "image",
-          "privacy": "mask_text",
-          "gen": 31
-        },
-        {
-          "op": "placeholder",
-          "id": 75,
-          "control": "image",
-          "reason": "Media/native content redacted and rendered as placeholder in v2"
-        },
-        {
-          "op": "frame",
-          "id": 75,
-          "x": 13.0,
-          "y": 79.0,
-          "w": 308.0,
-          "h": 46.0
-        },
-        {
-          "op": "insert",
-          "parent": 70,
-          "child": 75
-        },
-        {
-          "op": "text",
-          "id": 54,
-          "display": "Agent #1 · Done",
-          "masked": false,
-          "char_len": 15,
-          "style": {
-            "color": "#000000FF",
-            "fontSize": 14.0,
-            "fontWeight": 400,
-            "textAlign": "left",
-            "noWrap": false
-          }
-        },
-        {
-          "op": "text",
-          "id": 56,
-          "display": "[MASKED · 66 chars]",
-          "masked": true,
-          "char_len": 66,
-          "style": {
-            "color": "#000000FF",
-            "fontSize": 14.0,
-            "fontWeight": 400,
-            "textAlign": "left",
-            "noWrap": false
-          }
-        },
-        {
-          "op": "style",
-          "id": 70,
-          "bg": "#152A26FF",
-          "radius": 16.0,
-          "opacity": 1.0,
-          "overflow_hidden": false,
-          "hidden": false,
-          "border_color": "#22C55E80",
-          "border_width": 1.0
-        },
-        {
-          "op": "style",
-          "id": 75,
-          "bg": "#1F2937FF",
-          "radius": 10.0,
-          "opacity": 1.0,
-          "overflow_hidden": false,
-          "hidden": false,
-          "border_width": 0.0
-        },
-        {
-          "op": "text",
-          "id": 71,
-          "display": "Agent #1 · Offscreen Reply",
-          "masked": false,
-          "char_len": 26,
-          "style": {
-            "color": "#000000FF",
-            "fontSize": 14.0,
-            "fontWeight": 400,
-            "textAlign": "left",
-            "noWrap": false
-          }
-        },
-        {
-          "op": "text",
-          "id": 73,
-          "display": "[MASKED · 78 chars]",
-          "masked": true,
-          "char_len": 78,
-          "style": {
-            "color": "#000000FF",
-            "fontSize": 14.0,
-            "fontWeight": 400,
-            "textAlign": "left",
-            "noWrap": false
-          }
-        },
-        {
-          "op": "tree_order",
-          "order": [
-            1,
-            10,
-            20,
-            21,
-            23,
-            25,
-            26,
-            30,
-            31,
-            32,
-            34,
-            40,
-            50,
-            51,
-            53,
-            54,
-            56,
-            60,
-            61,
-            63,
-            64,
-            66,
-            70,
-            71,
-            73,
-            75,
-            90,
-            91,
-            92,
-            93,
-            80,
-            81
-          ]
-        }
-      ],
-      "skipped": 1
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 6100000,
+      "kind": "pointer",
+      "phase": "scroll",
+      "x": 195.0,
+      "y": 420.0,
+      "masked": false
     },
     {
       "seq": 39,
-      "tUs": 4314000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "applied",
-      "batches": [
-        8
-      ]
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 6100000,
+      "kind": "scroll",
+      "node_id": 30,
+      "generation": 1,
+      "offset": [
+        0.0,
+        96.0
+      ],
+      "size": [
+        390.0,
+        625.0
+      ],
+      "content_size": [
+        390.0,
+        880.0
+      ],
+      "zoom_scale": 1.0,
+      "final": false
     },
     {
       "seq": 40,
-      "tUs": 4314000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "mark",
-      "namespace": "agent",
-      "code": "finish",
-      "request": 1
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 6180000,
+      "kind": "pointer",
+      "phase": "scroll",
+      "x": 195.0,
+      "y": 320.0,
+      "masked": false
     },
     {
       "seq": 41,
-      "tUs": 4840000,
-      "surface": 1,
+      "surfaceId": 1,
       "epoch": 1,
-      "kind": "pointer",
-      "x": 260.0,
-      "y": 340.0,
-      "phase": "move",
-      "masked": false
-    },
-    {
-      "seq": 42,
-      "tUs": 4955000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "pointer",
-      "x": 308.0,
-      "y": 162.0,
-      "phase": "move",
-      "masked": false
-    },
-    {
-      "seq": 43,
-      "tUs": 5020000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "pointer",
-      "x": 324.0,
-      "y": 98.0,
-      "phase": "move",
-      "masked": false
-    },
-    {
-      "seq": 44,
-      "tUs": 5100000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "tap",
-      "x": 332.0,
-      "y": 74.0,
-      "target": 25,
-      "masked": false
-    },
-    {
-      "seq": 45,
-      "tUs": 5100000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "mark",
-      "namespace": "qa",
-      "code": "bookmark",
-      "request": 1
-    },
-    {
-      "seq": 46,
-      "tUs": 6000000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "viewport",
-      "w": 390.0,
-      "h": 844.0,
-      "inset": [
-        47.0,
+      "windowInstance": 1,
+      "spaceId": 1,
+      "source": "tsx_l1",
+      "evidence": "observed",
+      "timeKind": "monotonic",
+      "tUs": 6180000,
+      "kind": "scroll",
+      "node_id": 30,
+      "generation": 1,
+      "offset": [
         0.0,
-        34.0,
-        0.0
-      ]
-    },
-    {
-      "seq": 47,
-      "tUs": 6000000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "commit",
-      "batch": 9,
-      "ops": [
-        {
-          "op": "frame",
-          "id": 30,
-          "x": 0.0,
-          "y": 101.0,
-          "w": 390.0,
-          "h": 655.0
-        },
-        {
-          "op": "frame",
-          "id": 90,
-          "x": 0.0,
-          "y": 756.0,
-          "w": 390.0,
-          "h": 64.0
-        }
+        248.0
       ],
-      "skipped": 0
-    },
-    {
-      "seq": 48,
-      "tUs": 6012000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "applied",
-      "batches": [
-        9
-      ]
-    },
-    {
-      "seq": 49,
-      "tUs": 6200000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "pointer",
-      "x": 208.0,
-      "y": 620.0,
-      "phase": "scroll",
-      "target": 30,
-      "masked": false
-    },
-    {
-      "seq": 50,
-      "tUs": 6200000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "scroll",
-      "id": 30,
-      "x": 0.0,
-      "y": 48.0,
-      "final": false
-    },
-    {
-      "seq": 51,
-      "tUs": 6240000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "pointer",
-      "x": 208.0,
-      "y": 540.0,
-      "phase": "scroll",
-      "target": 30,
-      "masked": false
-    },
-    {
-      "seq": 52,
-      "tUs": 6240000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "scroll",
-      "id": 30,
-      "x": 0.0,
-      "y": 112.0,
-      "final": false
-    },
-    {
-      "seq": 53,
-      "tUs": 6285000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "pointer",
-      "x": 208.0,
-      "y": 456.0,
-      "phase": "scroll",
-      "target": 30,
-      "masked": false
-    },
-    {
-      "seq": 54,
-      "tUs": 6285000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "scroll",
-      "id": 30,
-      "x": 0.0,
-      "y": 176.0,
-      "final": false
-    },
-    {
-      "seq": 55,
-      "tUs": 6340000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "pointer",
-      "x": 208.0,
-      "y": 386.0,
-      "phase": "scroll",
-      "target": 30,
-      "masked": false
-    },
-    {
-      "seq": 56,
-      "tUs": 6340000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "scroll",
-      "id": 30,
-      "x": 0.0,
-      "y": 224.0,
-      "final": false
-    },
-    {
-      "seq": 57,
-      "tUs": 6420000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "pointer",
-      "x": 208.0,
-      "y": 342.0,
-      "phase": "scroll",
-      "target": 30,
-      "masked": false
-    },
-    {
-      "seq": 58,
-      "tUs": 6420000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "scroll",
-      "id": 30,
-      "x": 0.0,
-      "y": 248.0,
+      "size": [
+        390.0,
+        625.0
+      ],
+      "content_size": [
+        390.0,
+        880.0
+      ],
+      "zoom_scale": 1.0,
       "final": true
-    },
-    {
-      "seq": 59,
-      "tUs": 7400000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "commit",
-      "batch": 10,
-      "ops": [
-        {
-          "op": "remove",
-          "id": 80
-        },
-        {
-          "op": "delete",
-          "id": 81
-        },
-        {
-          "op": "delete",
-          "id": 80
-        },
-        {
-          "op": "tree_order",
-          "order": [
-            1,
-            10,
-            20,
-            21,
-            23,
-            25,
-            26,
-            30,
-            31,
-            32,
-            34,
-            40,
-            50,
-            51,
-            53,
-            54,
-            56,
-            60,
-            61,
-            63,
-            64,
-            66,
-            70,
-            71,
-            73,
-            75,
-            90,
-            91,
-            92,
-            93
-          ]
-        }
-      ],
-      "skipped": 0
-    },
-    {
-      "seq": 60,
-      "tUs": 7411000,
-      "surface": 1,
-      "epoch": 1,
-      "kind": "applied",
-      "batches": [
-        10
-      ]
     }
   ]
 }

@@ -1,1121 +1,1079 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use nsh_core::{
-    ApproxTextEngine, Core, Op as CoreOp, Points, Prop, ROOT_ID, Style, StylePatch, StyleValue,
-    Tag, geometry::Size,
-};
+use nsh_replay_nshm::{NodeRefHandle, ReplayNodeBridge};
 use nsh_replay_protocol::{
-    ContainerEncoding, DEFAULT_ZSTD_LEVEL, GapCode, ImportLimits, MarkCode, MarkNamespace,
-    PointerPhase, PrivacyPolicy, TraceFileV2, ViewportState, decode_nshrec_zst,
-    encode_nshrec_zst_with_encoding, validate_trace_bytes, validate_trace_file,
+    ActivationAction, ContainerEncoding, DEFAULT_ZSTD_LEVEL, GapCode, ImportLimits, Insets,
+    MarkCode, MarkNamespace, NativeProbeNodeSnapshot, NodeStyle, PointerEventsMode, PointerPhase,
+    PrivacyLevel, PrivacyPolicy, SurfaceDescriptor, SurfaceKind, TargetResolution, TextStyleMeta,
+    TouchPhase, TraceFileV3, TraceImportOptions, ViewKindTag, ViewportState,
+    decode_any_trace_bytes, decode_nshrec_zst, encode_nshrec_zst_with_encoding,
+    import_nsh_test_trace, validate_trace_file,
 };
 use nsh_replay_recorder::{
-    ManualClock, NoopMountSink, ObservingMountSink, RecorderConfig, SessionRecorder,
+    ManualClock, NodeRegistration, RecorderConfig, SessionRecorderV3, StandbyMode,
 };
 
 const SECRET_DRAFT_CANARY: &str = "CANARY_SUPER_LOOI_PRIVATE_KEY_90210";
+const SECRET_PASSWORD_CANARY: &str = "CANARY_PASS_90210_SUPER_SECRET";
 
-fn size_pt(w: f32, h: f32) -> Size<Points> {
-    Size {
-        width: Points(w),
-        height: Points(h),
-    }
+fn ts_meta(color: &str, font_size: f32, font_weight: u16) -> Option<Box<TextStyleMeta>> {
+    Some(Box::new(TextStyleMeta {
+        color: Some(color.to_string()),
+        font_size: Some(font_size),
+        font_weight: Some(font_weight),
+        line_height: Some((font_size * 1.4).round()),
+        text_align: None,
+        no_wrap: false,
+    }))
 }
 
-fn make_style(props: &[(&str, StyleValue<'_>)]) -> Box<Style> {
-    let mut style = Style::default();
-    for (k, v) in props {
-        style.set(k, *v).unwrap_or_else(|e| panic!("invalid style {k}: {e:?}"));
-    }
-    Box::new(style)
-}
-
-fn apply_style(core: &mut Core<ApproxTextEngine>, id: u32, props: &[(&str, StyleValue<'_>)]) {
-    core.apply(CoreOp::SetStyle {
-        id,
-        style: make_style(props),
-        patch: StylePatch::default(),
-    })
-    .expect("SetStyle");
-}
-
-fn create_view(
-    core: &mut Core<ApproxTextEngine>,
-    id: u32,
-    parent: u32,
-    props: &[(&str, StyleValue<'_>)],
-    test_id: Option<&str>,
-) {
-    core.apply(CoreOp::Create {
-        id,
-        tag: Tag::View,
-    })
-    .unwrap();
-    apply_style(core, id, props);
-    if let Some(tid) = test_id {
-        core.apply(CoreOp::SetProp {
-            id,
-            prop: Prop::TestId(Some(Arc::from(tid))),
-        })
-        .unwrap();
-    }
-    core.apply(CoreOp::Insert {
+#[allow(clippy::too_many_arguments)]
+fn reg_node(
+    surface_id: u32,
+    node_id: u32,
+    parent: Option<u32>,
+    view_kind: ViewKindTag,
+    frame: [f32; 4],
+    style: NodeStyle,
+    role_code: Option<&str>,
+    raw_test_id: Option<&str>,
+    own_privacy: Option<PrivacyLevel>,
+    raw_text: Option<&str>,
+    text_style: Option<Box<TextStyleMeta>>,
+    scroll_content: Option<[f32; 2]>,
+    pointer_events: PointerEventsMode,
+) -> NodeRegistration {
+    NodeRegistration {
+        surface_id,
+        node_id,
+        generation: 1,
         parent,
-        child: id,
-        before: None,
-    })
-    .unwrap();
-}
-
-fn create_text(
-    core: &mut Core<ApproxTextEngine>,
-    id: u32,
-    raw_text_id: u32,
-    parent: u32,
-    text: &str,
-    props: &[(&str, StyleValue<'_>)],
-    test_id: Option<&str>,
-) {
-    core.apply(CoreOp::Create {
-        id,
-        tag: Tag::Text,
-    })
-    .unwrap();
-    apply_style(core, id, props);
-    if let Some(tid) = test_id {
-        core.apply(CoreOp::SetProp {
-            id,
-            prop: Prop::TestId(Some(Arc::from(tid))),
-        })
-        .unwrap();
+        view_kind,
+        role_code: role_code.map(String::from),
+        raw_test_id: raw_test_id.map(String::from),
+        own_privacy,
+        frame,
+        style,
+        raw_text: raw_text.map(String::from),
+        text_style,
+        scroll_content,
+        modal: None,
+        placeholder: None,
+        pointer_events,
     }
-    core.apply(CoreOp::CreateText {
-        id: raw_text_id,
-        text: text.to_string(),
-    })
-    .unwrap();
-    core.apply(CoreOp::Insert {
-        parent: id,
-        child: raw_text_id,
-        before: None,
-    })
-    .unwrap();
-    core.apply(CoreOp::Insert {
-        parent,
-        child: id,
-        before: None,
-    })
-    .unwrap();
 }
 
-struct ChatIds;
-impl ChatIds {
-    const PAGE: u32 = 10;
-    const HEADER: u32 = 20;
-    const HEADER_TITLE: u32 = 21;
-    const HEADER_TITLE_RAW: u32 = 22;
-    const HEADER_STATUS: u32 = 23;
-    const HEADER_STATUS_RAW: u32 = 24;
-    const BOOKMARK_BTN: u32 = 25;
-    const BOOKMARK_BTN_TXT: u32 = 26;
-    const BOOKMARK_BTN_RAW: u32 = 27;
-
-    const SCROLL: u32 = 30;
-    const WELCOME_CARD: u32 = 31;
-    const WELCOME_BADGE: u32 = 32;
-    const WELCOME_BADGE_RAW: u32 = 33;
-    const WELCOME_BODY: u32 = 34;
-    const WELCOME_BODY_RAW: u32 = 35;
-
-    const VAULT_CARD: u32 = 40;
-    const VAULT_INNER_SECRET: u32 = 41;
-    const VAULT_INNER_SECRET_RAW: u32 = 42;
-
-    const MSG1_USER: u32 = 50;
-    const MSG1_USER_TXT: u32 = 51;
-    const MSG1_USER_RAW: u32 = 52;
-    const MSG1_AGENT: u32 = 53;
-    const MSG1_AGENT_BADGE: u32 = 54;
-    const MSG1_AGENT_BADGE_RAW: u32 = 55;
-    const MSG1_AGENT_TXT: u32 = 56;
-    const MSG1_AGENT_RAW: u32 = 57;
-
-    const MSG2_USER: u32 = 60;
-    const MSG2_USER_TXT: u32 = 61;
-    const MSG2_USER_RAW: u32 = 62;
-    const MSG2_AGENT: u32 = 63;
-    const MSG2_AGENT_BADGE: u32 = 64;
-    const MSG2_AGENT_BADGE_RAW: u32 = 65;
-    const MSG2_AGENT_TXT: u32 = 66;
-    const MSG2_AGENT_RAW: u32 = 67;
-
-    const MSG1_DETAIL_CARD: u32 = 70;
-    const MSG1_DETAIL_BADGE: u32 = 71;
-    const MSG1_DETAIL_BADGE_RAW: u32 = 72;
-    const MSG1_DETAIL_TXT: u32 = 73;
-    const MSG1_DETAIL_RAW: u32 = 74;
-    const MSG1_IMG: u32 = 75;
-
-    const TOAST_BANNER: u32 = 80;
-    const TOAST_TXT: u32 = 81;
-    const TOAST_RAW: u32 = 82;
-
-    const UNAPPLIED_CARD: u32 = 85;
-    const UNAPPLIED_TXT: u32 = 86;
-    const UNAPPLIED_RAW: u32 = 87;
-
-    const COMPOSER_BAR: u32 = 90;
-    const INPUT_BOX: u32 = 91;
-    const SEND_BTN: u32 = 92;
-    const SEND_BTN_TXT: u32 = 93;
-    const SEND_BTN_RAW: u32 = 94;
-}
-
-/// Runs a real `nsh_core::Core` Super-LOOI style chat session and exports a v2 trace.
-fn run_chat_scenario(include_unapplied_and_gap: bool) -> nsh_replay_protocol::TraceFileV2 {
+/// Generates a rich multi-surface v3.0 session covering:
+/// - Surface #1 (MainWindow 390x844): Super-LOOI chat, MaskSubtree vault, password input
+///   (`REDACTED (no length)`), transparent overlay click-swallow (`target=#88` vs `#92` Send),
+///   on-demand NativeProbeL2 snapshot corroboration, explicit `safe_area` + `keyboard` insets
+///   (`effective_bottom = max(34, 302) = 302`), offscreen reply `#70`, inertial scroll, and
+///   optional evidence gap.
+/// - Surface #2 (FloatingPanel 320x240): Concurrent floating inspector reusing numeric `node_id = 4`
+///   to demonstrate strict `(surface_id, epoch, node_id, generation)` isolation!
+fn run_v3_multi_surface_scenario(include_click_swallow_and_gap: bool) -> TraceFileV3 {
     let clock = Arc::new(ManualClock::new(0));
+    let bridge = ReplayNodeBridge::new();
+
     let policy = PrivacyPolicy::default()
         .with_safe_static_label("Super-LOOI")
         .with_safe_static_label("Online")
         .with_safe_static_label("标记问题")
-        .with_safe_static_label("Agent")
         .with_safe_static_label("Agent #1 · Streaming")
         .with_safe_static_label("Agent #1 · Done")
-        .with_safe_static_label("Agent #2 · Thinking...")
         .with_safe_static_label("Agent #2 · Done (returned first)")
         .with_safe_static_label("Agent #1 · Offscreen Reply")
-        .with_safe_static_label("Sending...")
         .with_safe_static_label("发送")
-        .with_safe_static_label("Pending Commit (Unapplied)");
+        .with_safe_static_label("Send")
+        .with_safe_static_label("Floating Inspector")
+        .with_safe_static_label("Surface #2 · Isolated")
+        .with_safe_static_label("Sync Probe")
+        .with_safe_static_label("Private Vault");
 
-    let config = RecorderConfig {
-        session_id: if include_unapplied_and_gap {
-            "sess_super_looi_chat_diag_v2".to_string()
+    let main_vp = ViewportState {
+        w: 390.0,
+        h: 844.0,
+        insets: Insets {
+            safe_area: [47.0, 0.0, 34.0, 0.0],
+            keyboard: [0.0, 0.0, 0.0, 0.0],
+        },
+        scale_factor: 3.0,
+    };
+
+    let floating_vp = ViewportState {
+        w: 320.0,
+        h: 240.0,
+        insets: Insets::default(),
+        scale_factor: 2.0,
+    };
+
+    let cfg = RecorderConfig {
+        session_id: if include_click_swallow_and_gap {
+            "sess_super_looi_v3_diag".to_string()
         } else {
-            "sess_super_looi_chat_clean_v2".to_string()
+            "sess_super_looi_v3_clean".to_string()
         },
-        surface_id: 1,
-        app_version: "super-looi 0.9.4-beta (412)".to_string(),
-        platform: "iOS 18.2 (iPhone 16 Pro · 390×844 pt)".to_string(),
-        title: if include_unapplied_and_gap {
-            "Super-LOOI Chat · 并发响应 / 键盘遮挡 / 问题标记 / 证据缺失".to_string()
+        app_version: "super-looi 0.10.0 (0-patch v3)".to_string(),
+        platform: "iOS 26.3 / macOS 26 (0-Patch TSX L1 + Native Probe L2)".to_string(),
+        title: if include_click_swallow_and_gap {
+            "Super-LOOI v3.0 · 多窗口 / 透明遮罩吞点击 / 键盘遮挡 / 密码零长度".to_string()
         } else {
-            "Super-LOOI Chat · 完整无缺口对照会话".to_string()
+            "Super-LOOI v3.0 · 多窗口无缺口对照会话".to_string()
         },
-        initial_viewport: ViewportState {
-            w: 390.0,
-            h: 844.0,
-            inset: [47.0, 0.0, 34.0, 0.0],
-        },
+        initial_surfaces: vec![SurfaceDescriptor {
+            surface_id: 1,
+            window_instance: 1,
+            space_id: 1,
+            root: 0,
+            kind: SurfaceKind::MainWindow,
+            label_code: "main_chat".to_string(),
+            viewport: main_vp.clone(),
+        }],
+        start_active: true,
+        standby_mode: StandbyMode::RegistryReady,
         privacy_policy: policy,
         ..Default::default()
     };
 
-    let recorder = SessionRecorder::start_with_clock(config, clock.clone());
-    let sink = ObservingMountSink::new(NoopMountSink::default(), recorder.clone());
+    let rec = SessionRecorderV3::start_with_clock(cfg, clock.clone());
 
-    let mut core = Core::new(ApproxTextEngine, size_pt(390.0, 844.0));
-    core.set_tree_order_tracking(true);
+    // Helper to bind NodeRef in our zero-patch bridge for Surface 1
+    let bind_s1 = |id: u32, role: &str, tid: Option<&str>, priv_lvl: PrivacyLevel| {
+        bridge.bind(
+            1,
+            NodeRefHandle(id),
+            Some(role.to_string()),
+            tid.map(String::from),
+            priv_lvl,
+        );
+    };
 
     // -------------------------------------------------------------------------
-    // t = 0.00s: Initial mount of Super-LOOI chat screen (real Taffy layout!)
+    // Surface #1: Main Chat Window layout
     // -------------------------------------------------------------------------
-    create_view(
-        &mut core,
-        ChatIds::PAGE,
-        ROOT_ID,
-        &[
-            ("width", StyleValue::Number(390.0)),
-            ("height", StyleValue::Number(844.0)),
-            ("backgroundColor", StyleValue::Str("#0B0E14FF")),
-            ("flexDirection", StyleValue::Str("column")),
-            ("paddingTop", StyleValue::Number(47.0)),
-        ],
+    rec.register_node(reg_node(
+        1,
+        10,
+        Some(0),
+        ViewKindTag::View,
+        [0.0, 0.0, 390.0, 844.0],
+        NodeStyle {
+            bg: Some("#0B0E14FF".to_string()),
+            ..Default::default()
+        },
+        Some("surface_root"),
+        Some("chat-root"),
+        Some(PrivacyLevel::SafeStatic),
         None,
-    );
+        None,
+        None,
+        PointerEventsMode::Auto,
+    ));
 
-    // Top navigation bar
-    create_view(
-        &mut core,
-        ChatIds::HEADER,
-        ChatIds::PAGE,
-        &[
-            ("width", StyleValue::Number(390.0)),
-            ("height", StyleValue::Number(54.0)),
-            ("backgroundColor", StyleValue::Str("#131823FF")),
-            ("flexDirection", StyleValue::Str("row")),
-            ("alignItems", StyleValue::Str("center")),
-            ("justifyContent", StyleValue::Str("space-between")),
-            ("paddingLeft", StyleValue::Number(16.0)),
-            ("paddingRight", StyleValue::Number(16.0)),
-            ("borderBottomWidth", StyleValue::Number(1.0)),
-            ("borderBottomColor", StyleValue::Str("#242C3DFF")),
-        ],
+    // Header
+    rec.register_node(reg_node(
+        1,
+        20,
+        Some(10),
+        ViewKindTag::View,
+        [0.0, 47.0, 390.0, 54.0],
+        NodeStyle {
+            bg: Some("#131823FF".to_string()),
+            border_color: Some("#232B3DFF".to_string()),
+            border_width: 1.0,
+            ..Default::default()
+        },
+        Some("header"),
         None,
-    );
-    create_text(
-        &mut core,
-        ChatIds::HEADER_TITLE,
-        ChatIds::HEADER_TITLE_RAW,
-        ChatIds::HEADER,
-        "Super-LOOI",
-        &[
-            ("width", StyleValue::Number(120.0)),
-            ("height", StyleValue::Number(24.0)),
-        ],
+        Some(PrivacyLevel::SafeStatic),
+        None,
+        None,
+        None,
+        PointerEventsMode::Auto,
+    ));
+    rec.register_node(reg_node(
+        1,
+        21,
+        Some(20),
+        ViewKindTag::Text,
+        [16.0, 14.0, 140.0, 24.0],
+        NodeStyle::default(),
+        Some("title"),
         Some("nsh-replay:safe-static"),
-    );
-    create_text(
-        &mut core,
-        ChatIds::HEADER_STATUS,
-        ChatIds::HEADER_STATUS_RAW,
-        ChatIds::HEADER,
-        "Online",
-        &[
-            ("width", StyleValue::Number(58.0)),
-            ("height", StyleValue::Number(22.0)),
-            ("backgroundColor", StyleValue::Str("#133829FF")),
-            ("borderRadius", StyleValue::Number(11.0)),
-        ],
+        Some(PrivacyLevel::SafeStatic),
+        Some("Super-LOOI"),
+        ts_meta("#F8FAFCFF", 16.0, 700),
+        None,
+        PointerEventsMode::None,
+    ));
+    rec.register_node(reg_node(
+        1,
+        23,
+        Some(20),
+        ViewKindTag::Text,
+        [152.0, 18.0, 64.0, 18.0],
+        NodeStyle::default(),
+        Some("status"),
         Some("nsh-replay:safe-static"),
-    );
-    create_view(
-        &mut core,
-        ChatIds::BOOKMARK_BTN,
-        ChatIds::HEADER,
-        &[
-            ("width", StyleValue::Number(84.0)),
-            ("height", StyleValue::Number(30.0)),
-            ("backgroundColor", StyleValue::Str("#3B1F2BFF")),
-            ("borderRadius", StyleValue::Number(15.0)),
-            ("alignItems", StyleValue::Str("center")),
-            ("justifyContent", StyleValue::Str("center")),
-        ],
+        Some(PrivacyLevel::SafeStatic),
+        Some("Online"),
+        ts_meta("#34D399FF", 12.0, 600),
         None,
+        PointerEventsMode::None,
+    ));
+    bind_s1(25, "button", Some("bookmark-btn"), PrivacyLevel::SafeStatic);
+    rec.register_node(reg_node(
+        1,
+        25,
+        Some(20),
+        ViewKindTag::Button,
+        [292.0, 11.0, 82.0, 32.0],
+        NodeStyle {
+            bg: Some("#291E12FF".to_string()),
+            border_color: Some("#D97706FF".to_string()),
+            border_width: 1.0,
+            radius: 8.0,
+            ..Default::default()
+        },
+        Some("button"),
+        Some("bookmark-btn"),
+        Some(PrivacyLevel::SafeStatic),
+        Some("标记问题"),
+        ts_meta("#FBBF24FF", 12.0, 600),
+        None,
+        PointerEventsMode::Auto,
+    ));
+
+    // Scroll List #30
+    bind_s1(30, "scroll_list", Some("chat-scroll"), PrivacyLevel::MaskText);
+    rec.register_node(reg_node(
+        1,
+        30,
+        Some(10),
+        ViewKindTag::Scroll,
+        [0.0, 101.0, 390.0, 625.0],
+        NodeStyle {
+            bg: Some("#0B0E14FF".to_string()),
+            overflow_hidden: true,
+            ..Default::default()
+        },
+        Some("scroll_list"),
+        Some("chat-scroll"),
+        Some(PrivacyLevel::SafeStatic),
+        None,
+        None,
+        Some([390.0, 620.0]),
+        PointerEventsMode::Auto,
+    ));
+
+    // Sensitive MaskSubtree Vault Card #40
+    bind_s1(40, "sensitive_vault", Some("vault-card"), PrivacyLevel::MaskSubtree);
+    rec.register_node(reg_node(
+        1,
+        40,
+        Some(30),
+        ViewKindTag::View,
+        [16.0, 16.0, 358.0, 84.0],
+        NodeStyle {
+            bg: Some("#2A1F10FF".to_string()),
+            border_color: Some("#F59E0BFF".to_string()),
+            border_width: 1.0,
+            radius: 12.0,
+            ..Default::default()
+        },
+        Some("sensitive_vault"),
+        Some("vault-card"),
+        Some(PrivacyLevel::MaskSubtree),
+        Some("Private Vault"),
+        ts_meta("#FDE68AFF", 12.0, 700),
+        None,
+        PointerEventsMode::Auto,
+    ));
+    // Inner child #41 MUST be stripped before crossing threads!
+    rec.register_node(reg_node(
+        1,
+        41,
+        Some(40),
+        ViewKindTag::Text,
+        [12.0, 36.0, 320.0, 24.0],
+        NodeStyle::default(),
+        Some("secret"),
+        None,
+        None,
+        Some(SECRET_DRAFT_CANARY),
+        ts_meta("#FEF3C7FF", 12.0, 400),
+        None,
+        PointerEventsMode::None,
+    ));
+
+    // Secure Password Field #95 (OUTSIDE MaskSubtree — still 100% zero length leakage!)
+    bind_s1(95, "password_input", Some("password-input"), PrivacyLevel::MaskText);
+    rec.register_node(reg_node(
+        1,
+        95,
+        Some(30),
+        ViewKindTag::Input,
+        [16.0, 114.0, 358.0, 42.0],
+        NodeStyle {
+            bg: Some("#161B26FF".to_string()),
+            border_color: Some("#334155FF".to_string()),
+            border_width: 1.0,
+            radius: 10.0,
+            ..Default::default()
+        },
+        Some("password_input"),
+        Some("password-input"),
+        Some(PrivacyLevel::MaskText),
+        None,
+        None,
+        None,
+        PointerEventsMode::Auto,
+    ));
+
+    // User Message #50
+    rec.register_node(reg_node(
+        1,
+        50,
+        Some(30),
+        ViewKindTag::View,
+        [72.0, 172.0, 302.0, 66.0],
+        NodeStyle {
+            bg: Some("#1D4ED8FF".to_string()),
+            radius: 14.0,
+            ..Default::default()
+        },
+        Some("message_user"),
+        None,
+        Some(PrivacyLevel::MaskText),
+        Some(SECRET_DRAFT_CANARY),
+        ts_meta("#FFFFFFFF", 13.0, 400),
+        None,
+        PointerEventsMode::Auto,
+    ));
+
+    // Agent #1 Reply #53
+    rec.register_node(reg_node(
+        1,
+        53,
+        Some(30),
+        ViewKindTag::View,
+        [16.0, 252.0, 312.0, 96.0],
+        NodeStyle {
+            bg: Some("#161C29FF".to_string()),
+            border_color: Some("#283449FF".to_string()),
+            border_width: 1.0,
+            radius: 14.0,
+            ..Default::default()
+        },
+        Some("message_agent"),
+        None,
+        Some(PrivacyLevel::SafeStatic),
+        Some("Agent #1 · Done"),
+        ts_meta("#93C5FDFF", 12.0, 600),
+        None,
+        PointerEventsMode::Auto,
+    ));
+
+    // Agent #2 Reply #63 (Concurrent request #2 finishing first!)
+    rec.register_node(reg_node(
+        1,
+        63,
+        Some(30),
+        ViewKindTag::View,
+        [16.0, 362.0, 312.0, 92.0],
+        NodeStyle {
+            bg: Some("#142236FF".to_string()),
+            border_color: Some("#2563EBFF".to_string()),
+            border_width: 1.0,
+            radius: 14.0,
+            ..Default::default()
+        },
+        Some("message_agent"),
+        None,
+        Some(PrivacyLevel::SafeStatic),
+        Some("Agent #2 · Done (returned first)"),
+        ts_meta("#60A5FAFF", 12.0, 600),
+        None,
+        PointerEventsMode::Auto,
+    ));
+
+    // Composer Bar #90 + Input #91 + Send Button #92 (with NodeId = 4 for cross-surface isolation!)
+    rec.register_node(reg_node(
+        1,
+        90,
+        Some(10),
+        ViewKindTag::View,
+        [0.0, 726.0, 390.0, 84.0],
+        NodeStyle {
+            bg: Some("#131823FF".to_string()),
+            border_color: Some("#232B3DFF".to_string()),
+            border_width: 1.0,
+            ..Default::default()
+        },
+        Some("composer"),
+        Some("chat-composer"),
+        Some(PrivacyLevel::SafeStatic),
+        None,
+        None,
+        None,
+        PointerEventsMode::Auto,
+    ));
+    bind_s1(91, "text_input", Some("chat-input"), PrivacyLevel::MaskText);
+    rec.register_node(reg_node(
+        1,
+        91,
+        Some(90),
+        ViewKindTag::Input,
+        [14.0, 14.0, 282.0, 42.0],
+        NodeStyle {
+            bg: Some("#0F141EFF".to_string()),
+            border_color: Some("#334155FF".to_string()),
+            border_width: 1.0,
+            radius: 10.0,
+            ..Default::default()
+        },
+        Some("text_input"),
+        Some("chat-input"),
+        Some(PrivacyLevel::MaskText),
+        None,
+        None,
+        None,
+        PointerEventsMode::Auto,
+    ));
+    bind_s1(4, "button", Some("send-btn"), PrivacyLevel::SafeStatic);
+    rec.register_node(reg_node(
+        1,
+        4,
+        Some(90),
+        ViewKindTag::Button,
+        [306.0, 14.0, 70.0, 42.0],
+        NodeStyle {
+            bg: Some("#2563EBFF".to_string()),
+            radius: 10.0,
+            ..Default::default()
+        },
+        Some("button"),
+        Some("send-btn"),
+        Some(PrivacyLevel::SafeStatic),
+        Some("发送"),
+        ts_meta("#FFFFFFFF", 13.0, 700),
+        None,
+        PointerEventsMode::Auto,
+    ));
+
+    // -------------------------------------------------------------------------
+    // t = 0.60 s: Open Surface #2 (FloatingPanel 320x240) ALSO containing node_id = 4!
+    // -------------------------------------------------------------------------
+    clock.advance_ms(600);
+    rec.register_surface(SurfaceDescriptor {
+        surface_id: 2,
+        window_instance: 2,
+        space_id: 2,
+        root: 0,
+        kind: SurfaceKind::FloatingPanel,
+        label_code: "floating_panel".to_string(),
+        viewport: floating_vp,
+    });
+    bridge.bind(
+        2,
+        NodeRefHandle(4),
+        Some("button".to_string()),
+        Some("floating-close-btn".to_string()),
+        PrivacyLevel::SafeStatic,
     );
-    create_text(
-        &mut core,
-        ChatIds::BOOKMARK_BTN_TXT,
-        ChatIds::BOOKMARK_BTN_RAW,
-        ChatIds::BOOKMARK_BTN,
-        "标记问题",
-        &[
-            ("width", StyleValue::Number(68.0)),
-            ("height", StyleValue::Number(18.0)),
-        ],
+    rec.register_node(reg_node(
+        2,
+        10,
+        Some(0),
+        ViewKindTag::View,
+        [0.0, 0.0, 320.0, 240.0],
+        NodeStyle {
+            bg: Some("#111827FF".to_string()),
+            border_color: Some("#374151FF".to_string()),
+            border_width: 1.0,
+            radius: 14.0,
+            ..Default::default()
+        },
+        Some("surface_root"),
+        Some("floating-panel"),
+        Some(PrivacyLevel::SafeStatic),
+        None,
+        None,
+        None,
+        PointerEventsMode::Auto,
+    ));
+    rec.register_node(reg_node(
+        2,
+        11,
+        Some(10),
+        ViewKindTag::Text,
+        [16.0, 16.0, 220.0, 24.0],
+        NodeStyle::default(),
+        Some("title"),
         Some("nsh-replay:safe-static"),
-    );
-
-    // Scrollable chat thread container (clips children with overflow: hidden)
-    core.apply(CoreOp::Create {
-        id: ChatIds::SCROLL,
-        tag: Tag::Scroll,
-    })
-    .unwrap();
-    apply_style(
-        &mut core,
-        ChatIds::SCROLL,
-        &[
-            ("width", StyleValue::Number(390.0)),
-            ("height", StyleValue::Number(655.0)),
-            ("overflow", StyleValue::Str("hidden")),
-            ("flexDirection", StyleValue::Str("column")),
-            ("paddingLeft", StyleValue::Number(14.0)),
-            ("paddingRight", StyleValue::Number(14.0)),
-            ("paddingTop", StyleValue::Number(14.0)),
-            ("gap", StyleValue::Number(12.0)),
-        ],
-    );
-    core.apply(CoreOp::Insert {
-        parent: ChatIds::PAGE,
-        child: ChatIds::SCROLL,
-        before: None,
-    })
-    .unwrap();
-
-    // Welcome bubble (body text is default MaskText)
-    create_view(
-        &mut core,
-        ChatIds::WELCOME_CARD,
-        ChatIds::SCROLL,
-        &[
-            ("width", StyleValue::Number(292.0)),
-            ("height", StyleValue::Number(74.0)),
-            ("backgroundColor", StyleValue::Str("#182030FF")),
-            ("borderRadius", StyleValue::Number(16.0)),
-            ("paddingLeft", StyleValue::Number(12.0)),
-            ("paddingTop", StyleValue::Number(10.0)),
-            ("gap", StyleValue::Number(6.0)),
-        ],
+        Some(PrivacyLevel::SafeStatic),
+        Some("Floating Inspector"),
+        ts_meta("#F9FAFBFF", 15.0, 700),
         None,
-    );
-    create_text(
-        &mut core,
-        ChatIds::WELCOME_BADGE,
-        ChatIds::WELCOME_BADGE_RAW,
-        ChatIds::WELCOME_CARD,
-        "Agent",
-        &[
-            ("width", StyleValue::Number(56.0)),
-            ("height", StyleValue::Number(16.0)),
-        ],
-        Some("nsh-replay:safe-static"),
-    );
-    create_text(
-        &mut core,
-        ChatIds::WELCOME_BODY,
-        ChatIds::WELCOME_BODY_RAW,
-        ChatIds::WELCOME_CARD,
-        "Hi Alice, your private workspace token is active.",
-        &[
-            ("width", StyleValue::Number(264.0)),
-            ("height", StyleValue::Number(34.0)),
-        ],
+        PointerEventsMode::None,
+    ));
+    rec.register_node(reg_node(
+        2,
+        12,
+        Some(10),
+        ViewKindTag::Text,
+        [16.0, 52.0, 288.0, 48.0],
+        NodeStyle {
+            bg: Some("#1F2937FF".to_string()),
+            radius: 10.0,
+            ..Default::default()
+        },
+        Some("status"),
+        Some("floating-status"),
+        Some(PrivacyLevel::SafeStatic),
+        Some("Surface #2 · Isolated"),
+        ts_meta("#34D399FF", 12.0, 600),
         None,
-    );
-
-    // Sensitive MaskSubtree card (inner children and fine tap coords stripped!)
-    create_view(
-        &mut core,
-        ChatIds::VAULT_CARD,
-        ChatIds::SCROLL,
-        &[
-            ("width", StyleValue::Number(362.0)),
-            ("height", StyleValue::Number(68.0)),
-            ("backgroundColor", StyleValue::Str("#1E1B2EFF")),
-            ("borderRadius", StyleValue::Number(14.0)),
-            ("borderWidth", StyleValue::Number(1.0)),
-            ("borderColor", StyleValue::Str("#4C3F78FF")),
-            ("paddingLeft", StyleValue::Number(12.0)),
-            ("paddingTop", StyleValue::Number(10.0)),
-        ],
-        Some("nsh-replay:mask-subtree"),
-    );
-    create_text(
-        &mut core,
-        ChatIds::VAULT_INNER_SECRET,
-        ChatIds::VAULT_INNER_SECRET_RAW,
-        ChatIds::VAULT_CARD,
-        &format!("Bearer {SECRET_DRAFT_CANARY}"),
-        &[
-            ("width", StyleValue::Number(320.0)),
-            ("height", StyleValue::Number(24.0)),
-        ],
+        PointerEventsMode::None,
+    ));
+    // Surface #2 also has node_id = 4 — completely isolated from Surface #1's Send button #4!
+    rec.register_node(reg_node(
+        2,
+        4,
+        Some(10),
+        ViewKindTag::Button,
+        [16.0, 174.0, 128.0, 40.0],
+        NodeStyle {
+            bg: Some("#059669FF".to_string()),
+            radius: 10.0,
+            ..Default::default()
+        },
+        Some("button"),
+        Some("floating-close-btn"),
+        Some(PrivacyLevel::SafeStatic),
+        Some("Sync Probe"),
+        ts_meta("#FFFFFFFF", 13.0, 600),
         None,
-    );
+        PointerEventsMode::Auto,
+    ));
 
-    // Bottom composer bar (Input + Send button)
-    create_view(
-        &mut core,
-        ChatIds::COMPOSER_BAR,
-        ChatIds::PAGE,
-        &[
-            ("width", StyleValue::Number(390.0)),
-            ("height", StyleValue::Number(64.0)),
-            ("backgroundColor", StyleValue::Str("#131823FF")),
-            ("flexDirection", StyleValue::Str("row")),
-            ("alignItems", StyleValue::Str("center")),
-            ("paddingLeft", StyleValue::Number(14.0)),
-            ("paddingRight", StyleValue::Number(14.0)),
-            ("gap", StyleValue::Number(10.0)),
-            ("borderTopWidth", StyleValue::Number(1.0)),
-            ("borderTopColor", StyleValue::Str("#242C3DFF")),
-        ],
-        None,
-    );
-    core.apply(CoreOp::Create {
-        id: ChatIds::INPUT_BOX,
-        tag: Tag::Input,
-    })
-    .unwrap();
-    apply_style(
-        &mut core,
-        ChatIds::INPUT_BOX,
-        &[
-            ("width", StyleValue::Number(282.0)),
-            ("height", StyleValue::Number(40.0)),
-            ("backgroundColor", StyleValue::Str("#1B2232FF")),
-            ("borderRadius", StyleValue::Number(20.0)),
-        ],
-    );
-    core.apply(CoreOp::SetProp {
-        id: ChatIds::INPUT_BOX,
-        prop: Prop::Placeholder("Type private message...".to_string()),
-    })
-    .unwrap();
-    core.apply(CoreOp::Insert {
-        parent: ChatIds::COMPOSER_BAR,
-        child: ChatIds::INPUT_BOX,
-        before: None,
-    })
-    .unwrap();
-
-    create_view(
-        &mut core,
-        ChatIds::SEND_BTN,
-        ChatIds::COMPOSER_BAR,
-        &[
-            ("width", StyleValue::Number(70.0)),
-            ("height", StyleValue::Number(40.0)),
-            ("backgroundColor", StyleValue::Str("#2563EBFF")),
-            ("borderRadius", StyleValue::Number(20.0)),
-            ("alignItems", StyleValue::Str("center")),
-            ("justifyContent", StyleValue::Str("center")),
-        ],
-        None,
-    );
-    create_text(
-        &mut core,
-        ChatIds::SEND_BTN_TXT,
-        ChatIds::SEND_BTN_RAW,
-        ChatIds::SEND_BTN,
-        "发送",
-        &[
-            ("width", StyleValue::Number(36.0)),
-            ("height", StyleValue::Number(20.0)),
-        ],
-        Some("nsh-replay:safe-static"),
-    );
-
-    // Commit Batch #1 (Initial Mount)
-    let b1 = sink
-        .submit_observed(core.commit().expect("initial chat mount"))
-        .unwrap();
-    clock.advance_ms(14);
-    recorder.record_applied(&[b1]);
+    // Tap on Surface #2 node #4
+    clock.advance_ms(220);
+    let (s2_ref, s2_res, _) = bridge.resolve_touch_target(2, 4);
+    rec.record_touch(2, TouchPhase::Start, 1, 78.0, 194.0, Some([62.0, 20.0]), s2_ref, s2_res);
+    rec.record_activation(2, s2_ref.unwrap(), s2_ref, ActivationAction::Press, None);
 
     // -------------------------------------------------------------------------
-    // t = 0.70s: User moves pointer across screen -> into MaskSubtree vault card
-    //            (continuous Move samples inside MaskSubtree are dropped; Tap snaps to center)
+    // t = 1.20 s: Password entry (multiple keystrokes -> collapsed to ONE redacted event, ZERO length!)
+    // + Sensitive vault tap & continuous move (fine coords stripped!)
     // -------------------------------------------------------------------------
-    for (dt_ms, px, py) in [
-        (420, 72.0, 132.0),
-        (465, 90.0, 152.0),
-        (515, 106.0, 174.0),
-        // Inside VAULT_CARD MaskSubtree: must be silently dropped (zero fine coord leak!)
-        (570, 118.4, 212.9),
-        (625, 136.7, 224.3),
-    ] {
-        clock.set_us(dt_ms * 1_000);
-        recorder.record_pointer(px, py, PointerPhase::Move, None);
-    }
-    clock.set_us(700_000);
-    recorder.record_tap(118.4, 212.9, Some(ChatIds::VAULT_INNER_SECRET));
-
-    // -------------------------------------------------------------------------
-    // t = 1.00s: User glides pointer down to input -> Keyboard opens (inset bottom = 302 pt)
-    //            User types private message containing SECRET_DRAFT_CANARY (zero plaintext!)
-    // -------------------------------------------------------------------------
-    for (dt_ms, px, py) in [
-        (820, 168.0, 420.0),
-        (865, 162.0, 540.0),
-        (915, 156.0, 665.0),
-        (960, 153.0, 742.0),
-    ] {
-        clock.set_us(dt_ms * 1_000);
-        recorder.record_pointer(px, py, PointerPhase::Move, None);
-    }
-    clock.set_us(1_000_000);
-    recorder.record_tap(152.0, 774.0, Some(ChatIds::INPUT_BOX));
-    clock.set_us(1_120_000);
-    recorder.record_viewport(390.0, 844.0, [47.0, 0.0, 302.0, 0.0]);
-
-    // Adjust scroll viewport height above keyboard
-    apply_style(
-        &mut core,
-        ChatIds::SCROLL,
-        &[
-            ("width", StyleValue::Number(390.0)),
-            ("height", StyleValue::Number(387.0)),
-            ("overflow", StyleValue::Str("hidden")),
-            ("flexDirection", StyleValue::Str("column")),
-            ("paddingLeft", StyleValue::Number(14.0)),
-            ("paddingRight", StyleValue::Number(14.0)),
-            ("paddingTop", StyleValue::Number(14.0)),
-            ("gap", StyleValue::Number(12.0)),
-        ],
-    );
-    let b_kb = sink.submit_observed(core.commit().expect("keyboard resize")).unwrap();
-    clock.advance_ms(11);
-    recorder.record_applied(&[b_kb]);
-
-    // IME composing -> committed draft with canary secret (recorder keeps only len + composing!)
-    clock.set_us(1_320_000);
-    if let Some(bi1) = recorder.record_input_state(ChatIds::INPUT_BOX, "帮我分析", true, false) {
-        clock.advance_ms(8);
-        recorder.record_applied(&[bi1]);
-    }
-    clock.set_us(1_520_000);
-    core.apply(CoreOp::SetProp {
-        id: ChatIds::INPUT_BOX,
-        prop: Prop::Value(format!("分析今天订单 {SECRET_DRAFT_CANARY}")),
-    })
-    .unwrap();
-    let b_type = sink.submit_observed(core.commit().expect("input value commit")).unwrap();
-    clock.advance_ms(9);
-    recorder.record_applied(&[b_type]);
-
-    // -------------------------------------------------------------------------
-    // t = 1.80s: Glide to Send -> Request #1 starts; user message #1 + Agent #1 placeholder
-    // -------------------------------------------------------------------------
-    for (dt_ms, px, py) in [
-        (1_640, 210.0, 518.0),
-        (1_690, 268.0, 516.0),
-        (1_745, 316.0, 514.0),
-    ] {
-        clock.set_us(dt_ms * 1_000);
-        recorder.record_pointer(px, py, PointerPhase::Move, None);
-    }
-    clock.set_us(1_800_000);
-    recorder.record_tap(341.0, 514.0, Some(ChatIds::SEND_BTN));
-    recorder.record_mark(MarkNamespace::Chat, MarkCode::Send, Some(1));
-    recorder.record_mark(MarkNamespace::Agent, MarkCode::RequestStart, Some(1));
-
-    // Clear input and append message #1 + Agent #1 thinking card + ephemeral toast
-    core.apply(CoreOp::SetProp {
-        id: ChatIds::INPUT_BOX,
-        prop: Prop::Value(String::new()),
-    })
-    .unwrap();
-    create_view(
-        &mut core,
-        ChatIds::MSG1_USER,
-        ChatIds::SCROLL,
-        &[
-            ("width", StyleValue::Number(240.0)),
-            ("height", StyleValue::Number(56.0)),
-            ("alignSelf", StyleValue::Str("flex-end")),
-            ("backgroundColor", StyleValue::Str("#2563EBFF")),
-            ("borderRadius", StyleValue::Number(16.0)),
-            ("paddingLeft", StyleValue::Number(12.0)),
-            ("paddingTop", StyleValue::Number(10.0)),
-        ],
-        None,
-    );
-    create_text(
-        &mut core,
-        ChatIds::MSG1_USER_TXT,
-        ChatIds::MSG1_USER_RAW,
-        ChatIds::MSG1_USER,
-        &format!("分析今天订单 {SECRET_DRAFT_CANARY}"),
-        &[
-            ("width", StyleValue::Number(216.0)),
-            ("height", StyleValue::Number(36.0)),
-        ],
-        None,
-    );
-    create_view(
-        &mut core,
-        ChatIds::MSG1_AGENT,
-        ChatIds::SCROLL,
-        &[
-            ("width", StyleValue::Number(306.0)),
-            ("height", StyleValue::Number(76.0)),
-            ("backgroundColor", StyleValue::Str("#182030FF")),
-            ("borderRadius", StyleValue::Number(16.0)),
-            ("paddingLeft", StyleValue::Number(12.0)),
-            ("paddingTop", StyleValue::Number(10.0)),
-            ("gap", StyleValue::Number(6.0)),
-        ],
-        None,
-    );
-    create_text(
-        &mut core,
-        ChatIds::MSG1_AGENT_BADGE,
-        ChatIds::MSG1_AGENT_BADGE_RAW,
-        ChatIds::MSG1_AGENT,
-        "Agent #1 · Streaming",
-        &[
-            ("width", StyleValue::Number(160.0)),
-            ("height", StyleValue::Number(16.0)),
-        ],
-        Some("nsh-replay:safe-static"),
-    );
-    create_text(
-        &mut core,
-        ChatIds::MSG1_AGENT_TXT,
-        ChatIds::MSG1_AGENT_RAW,
-        ChatIds::MSG1_AGENT,
-        "Querying internal order database...",
-        &[
-            ("width", StyleValue::Number(280.0)),
-            ("height", StyleValue::Number(36.0)),
-        ],
-        None,
-    );
-
-    // Ephemeral toast (will be deleted later to exercise A02 reverse seek!)
-    create_view(
-        &mut core,
-        ChatIds::TOAST_BANNER,
-        ChatIds::PAGE,
-        &[
-            ("position", StyleValue::Str("absolute")),
-            ("left", StyleValue::Number(125.0)),
-            ("top", StyleValue::Number(112.0)),
-            ("width", StyleValue::Number(140.0)),
-            ("height", StyleValue::Number(28.0)),
-            ("backgroundColor", StyleValue::Str("#1D4ED8E6")),
-            ("borderRadius", StyleValue::Number(14.0)),
-            ("alignItems", StyleValue::Str("center")),
-            ("justifyContent", StyleValue::Str("center")),
-        ],
-        None,
-    );
-    create_text(
-        &mut core,
-        ChatIds::TOAST_TXT,
-        ChatIds::TOAST_RAW,
-        ChatIds::TOAST_BANNER,
-        "Sending...",
-        &[
-            ("width", StyleValue::Number(80.0)),
-            ("height", StyleValue::Number(16.0)),
-        ],
-        Some("nsh-replay:safe-static"),
-    );
-
-    let b_m1 = sink.submit_observed(core.commit().expect("msg1 commit")).unwrap();
-    clock.advance_ms(14);
-    recorder.record_applied(&[b_m1]);
-
-    // -------------------------------------------------------------------------
-    // t = 2.50s: User sends Request #2 while Request #1 is STILL in flight (Concurrent A01!)
-    // -------------------------------------------------------------------------
-    clock.set_us(2_500_000);
-    recorder.record_tap(341.0, 514.0, Some(ChatIds::SEND_BTN));
-    recorder.record_mark(MarkNamespace::Chat, MarkCode::Send, Some(2));
-    recorder.record_mark(MarkNamespace::Agent, MarkCode::RequestStart, Some(2));
-
-    create_view(
-        &mut core,
-        ChatIds::MSG2_USER,
-        ChatIds::SCROLL,
-        &[
-            ("width", StyleValue::Number(220.0)),
-            ("height", StyleValue::Number(52.0)),
-            ("alignSelf", StyleValue::Str("flex-end")),
-            ("backgroundColor", StyleValue::Str("#2563EBFF")),
-            ("borderRadius", StyleValue::Number(16.0)),
-            ("paddingLeft", StyleValue::Number(12.0)),
-            ("paddingTop", StyleValue::Number(10.0)),
-        ],
-        None,
-    );
-    create_text(
-        &mut core,
-        ChatIds::MSG2_USER_TXT,
-        ChatIds::MSG2_USER_RAW,
-        ChatIds::MSG2_USER,
-        "顺便给我查下实时汇率",
-        &[
-            ("width", StyleValue::Number(196.0)),
-            ("height", StyleValue::Number(30.0)),
-        ],
-        None,
-    );
-    create_view(
-        &mut core,
-        ChatIds::MSG2_AGENT,
-        ChatIds::SCROLL,
-        &[
-            ("width", StyleValue::Number(306.0)),
-            ("height", StyleValue::Number(76.0)),
-            ("backgroundColor", StyleValue::Str("#172538FF")),
-            ("borderRadius", StyleValue::Number(16.0)),
-            ("paddingLeft", StyleValue::Number(12.0)),
-            ("paddingTop", StyleValue::Number(10.0)),
-            ("gap", StyleValue::Number(6.0)),
-        ],
-        None,
-    );
-    create_text(
-        &mut core,
-        ChatIds::MSG2_AGENT_BADGE,
-        ChatIds::MSG2_AGENT_BADGE_RAW,
-        ChatIds::MSG2_AGENT,
-        "Agent #2 · Thinking...",
-        &[
-            ("width", StyleValue::Number(170.0)),
-            ("height", StyleValue::Number(16.0)),
-        ],
-        Some("nsh-replay:safe-static"),
-    );
-    create_text(
-        &mut core,
-        ChatIds::MSG2_AGENT_TXT,
-        ChatIds::MSG2_AGENT_RAW,
-        ChatIds::MSG2_AGENT,
-        "Fetching FX rate...",
-        &[
-            ("width", StyleValue::Number(280.0)),
-            ("height", StyleValue::Number(36.0)),
-        ],
-        None,
-    );
-
-    let b_m2 = sink.submit_observed(core.commit().expect("msg2 commit")).unwrap();
-    clock.advance_ms(13);
-    recorder.record_applied(&[b_m2]);
-
-    // -------------------------------------------------------------------------
-    // t = 3.20s: Request #2 returns FIRST! (Out-of-order concurrent completion)
-    // -------------------------------------------------------------------------
-    clock.set_us(3_200_000);
-    recorder.record_mark(MarkNamespace::Agent, MarkCode::FirstOutput, Some(2));
-    core.apply(CoreOp::SetText {
-        id: ChatIds::MSG2_AGENT_BADGE_RAW,
-        text: "Agent #2 · Done (returned first)".to_string(),
-    })
-    .unwrap();
-    core.apply(CoreOp::SetText {
-        id: ChatIds::MSG2_AGENT_RAW,
-        text: "USD/CNY live rate is 7.1942 (private quote ref #8821)".to_string(),
-    })
-    .unwrap();
-    let b_r2 = sink.submit_observed(core.commit().expect("req2 reply")).unwrap();
-    clock.advance_ms(12);
-    recorder.record_applied(&[b_r2]);
-    recorder.record_mark(MarkNamespace::Agent, MarkCode::Finish, Some(2));
-
-    // -------------------------------------------------------------------------
-    // t = 4.30s: Request #1 returns with a rich reply card that lays out BELOW the
-    //            keyboard-shrunk scroll viewport (OFFSCREEN!). Auto-scroll did NOT fire!
-    // -------------------------------------------------------------------------
-    clock.set_us(4_300_000);
-    recorder.record_mark(MarkNamespace::Agent, MarkCode::FirstOutput, Some(1));
-    core.apply(CoreOp::SetText {
-        id: ChatIds::MSG1_AGENT_BADGE_RAW,
-        text: "Agent #1 · Done".to_string(),
-    })
-    .unwrap();
-    core.apply(CoreOp::SetText {
-        id: ChatIds::MSG1_AGENT_RAW,
-        text: "Found 14 orders totaling $18,420. Detailed summary attached below.".to_string(),
-    })
-    .unwrap();
-
-    // Rich detail card appended at bottom of Scroll (y > scroll viewport height => OFFSCREEN!)
-    create_view(
-        &mut core,
-        ChatIds::MSG1_DETAIL_CARD,
-        ChatIds::SCROLL,
-        &[
-            ("width", StyleValue::Number(336.0)),
-            ("height", StyleValue::Number(132.0)),
-            ("backgroundColor", StyleValue::Str("#152A26FF")),
-            ("borderRadius", StyleValue::Number(16.0)),
-            ("borderWidth", StyleValue::Number(1.0)),
-            ("borderColor", StyleValue::Str("#22C55E80")),
-            ("paddingLeft", StyleValue::Number(12.0)),
-            ("paddingTop", StyleValue::Number(10.0)),
-            ("gap", StyleValue::Number(8.0)),
-        ],
-        None,
-    );
-    create_text(
-        &mut core,
-        ChatIds::MSG1_DETAIL_BADGE,
-        ChatIds::MSG1_DETAIL_BADGE_RAW,
-        ChatIds::MSG1_DETAIL_CARD,
-        "Agent #1 · Offscreen Reply",
-        &[
-            ("width", StyleValue::Number(200.0)),
-            ("height", StyleValue::Number(18.0)),
-        ],
-        Some("nsh-replay:safe-static"),
-    );
-    create_text(
-        &mut core,
-        ChatIds::MSG1_DETAIL_TXT,
-        ChatIds::MSG1_DETAIL_RAW,
-        ChatIds::MSG1_DETAIL_CARD,
-        &format!("Report signed for user {SECRET_DRAFT_CANARY} with 14 line items."),
-        &[
-            ("width", StyleValue::Number(308.0)),
-            ("height", StyleValue::Number(34.0)),
-        ],
-        None,
-    );
-    // Image placeholder inside card (verifies URL/image redaction)
-    core.apply(CoreOp::Create {
-        id: ChatIds::MSG1_IMG,
-        tag: Tag::Image,
-    })
-    .unwrap();
-    apply_style(
-        &mut core,
-        ChatIds::MSG1_IMG,
-        &[
-            ("width", StyleValue::Number(308.0)),
-            ("height", StyleValue::Number(46.0)),
-            ("backgroundColor", StyleValue::Str("#1F2937FF")),
-            ("borderRadius", StyleValue::Number(10.0)),
-        ],
-    );
-    core.apply(CoreOp::Insert {
-        parent: ChatIds::MSG1_DETAIL_CARD,
-        child: ChatIds::MSG1_IMG,
-        before: None,
-    })
-    .unwrap();
-
-    let b_r1 = sink.submit_observed(core.commit().expect("req1 offscreen reply")).unwrap();
-    clock.advance_ms(14);
-    recorder.record_applied(&[b_r1]);
-    recorder.record_mark(MarkNamespace::Agent, MarkCode::Finish, Some(1));
-
-    // -------------------------------------------------------------------------
-    // t = 5.10s: User thinks "UI didn't respond" because new card is hidden below keyboard!
-    //            User glides up to "标记问题" -> QA Bookmark (default playback stop point!)
-    // -------------------------------------------------------------------------
-    for (dt_ms, px, py) in [
-        (4_840, 260.0, 340.0),
-        (4_895, 286.0, 248.0),
-        (4_955, 308.0, 162.0),
-        (5_020, 324.0, 98.0),
-    ] {
-        clock.set_us(dt_ms * 1_000);
-        recorder.record_pointer(px, py, PointerPhase::Move, None);
-    }
-    clock.set_us(5_100_000);
-    recorder.record_tap(332.0, 74.0, Some(ChatIds::BOOKMARK_BTN));
-    recorder.record_mark(MarkNamespace::Qa, MarkCode::Bookmark, Some(1));
-
-    // -------------------------------------------------------------------------
-    // t = 6.00s: User dismisses keyboard and performs inertial scroll to reveal offscreen reply
-    // -------------------------------------------------------------------------
-    clock.set_us(6_000_000);
-    recorder.record_viewport(390.0, 844.0, [47.0, 0.0, 34.0, 0.0]);
-    apply_style(
-        &mut core,
-        ChatIds::SCROLL,
-        &[
-            ("width", StyleValue::Number(390.0)),
-            ("height", StyleValue::Number(655.0)),
-            ("overflow", StyleValue::Str("hidden")),
-            ("flexDirection", StyleValue::Str("column")),
-            ("paddingLeft", StyleValue::Number(14.0)),
-            ("paddingRight", StyleValue::Number(14.0)),
-            ("paddingTop", StyleValue::Number(14.0)),
-            ("gap", StyleValue::Number(12.0)),
-        ],
-    );
-    let b_kb_down = sink.submit_observed(core.commit().expect("keyboard dismiss")).unwrap();
-    clock.advance_ms(12);
-    recorder.record_applied(&[b_kb_down]);
-
-    // Inertial scroll (absolute offsets; intermediate steps <= 30 Hz + final settled offset)
-    // paired with upward finger swipe trail samples outside MaskSubtree
-    for (dt_ms, offset_y, is_final, py) in [
-        (6_200, 48.0, false, 620.0),
-        (6_240, 112.0, false, 540.0),
-        (6_285, 176.0, false, 456.0),
-        (6_340, 224.0, false, 386.0),
-        (6_420, 248.0, true, 342.0),
-    ] {
-        clock.set_us(dt_ms * 1_000);
-        recorder.record_pointer(208.0, py, PointerPhase::Scroll, Some(ChatIds::SCROLL));
-        recorder.record_scroll(ChatIds::SCROLL, 0.0, offset_y, is_final);
+    clock.advance_ms(380);
+    for idx in 1..=SECRET_PASSWORD_CANARY.len() {
+        clock.advance_ms(15);
+        rec.record_input_state(1, 95, 1, true, true, false, Some("password-input"), || {
+            Some(idx as u32)
+        });
     }
 
-    // -------------------------------------------------------------------------
-    // t = 7.40s: Ephemeral toast banner removed & deleted (verifies A02 reverse seek)
-    // -------------------------------------------------------------------------
-    clock.set_us(7_400_000);
-    core.apply(CoreOp::Remove {
-        parent: ChatIds::PAGE,
-        child: ChatIds::TOAST_BANNER,
-    })
-    .unwrap();
-    core.apply(CoreOp::Release {
-        id: ChatIds::TOAST_TXT,
-    })
-    .unwrap();
-    core.apply(CoreOp::Release {
-        id: ChatIds::TOAST_BANNER,
-    })
-    .unwrap();
-    let b_del = sink.submit_observed(core.commit().expect("toast delete")).unwrap();
-    clock.advance_ms(11);
-    recorder.record_applied(&[b_del]);
+    clock.advance_ms(200);
+    // Continuous pointer move inside Vault #40 MUST be dropped!
+    rec.record_pointer(
+        1,
+        PointerPhase::Move,
+        118.4,
+        142.9,
+        Some(nsh_replay_protocol::NodeRefId {
+            node_id: 41,
+            generation: 1,
+        }),
+    );
+    // Discrete tap inside Vault #40 snaps to container center!
+    rec.record_touch(
+        1,
+        TouchPhase::Start,
+        1,
+        118.4,
+        142.9,
+        Some([90.0, 30.0]),
+        Some(nsh_replay_protocol::NodeRefId {
+            node_id: 41,
+            generation: 1,
+        }),
+        TargetResolution::NodeRefExact,
+    );
 
-    if include_unapplied_and_gap {
-        // ---------------------------------------------------------------------
-        // t = 8.60s: Demonstrate "Engine Committed, Platform NOT YET Applied" state
-        // ---------------------------------------------------------------------
-        clock.set_us(8_600_000);
-        create_view(
-            &mut core,
-            ChatIds::UNAPPLIED_CARD,
-            ChatIds::SCROLL,
-            &[
-                ("width", StyleValue::Number(320.0)),
-                ("height", StyleValue::Number(52.0)),
-                ("backgroundColor", StyleValue::Str("#3B2B14FF")),
-                ("borderRadius", StyleValue::Number(14.0)),
-                ("borderWidth", StyleValue::Number(1.0)),
-                ("borderColor", StyleValue::Str("#F59E0B99")),
-                ("paddingLeft", StyleValue::Number(12.0)),
-                ("paddingTop", StyleValue::Number(14.0)),
+    // -------------------------------------------------------------------------
+    // t = 2.40 s: Concurrent Agent #1 and #2 requests (#2 finishes before #1!)
+    // -------------------------------------------------------------------------
+    clock.advance_ms(400);
+    rec.record_mark(1, MarkNamespace::Chat, MarkCode::Send, Some(1));
+    rec.record_mark(1, MarkNamespace::Agent, MarkCode::RequestStart, Some(1));
+    clock.advance_ms(180);
+    rec.record_mark(1, MarkNamespace::Chat, MarkCode::Send, Some(2));
+    rec.record_mark(1, MarkNamespace::Agent, MarkCode::RequestStart, Some(2));
+    clock.advance_ms(260);
+    rec.record_mark(1, MarkNamespace::Agent, MarkCode::FirstOutput, Some(2));
+    clock.advance_ms(320);
+    rec.record_mark(1, MarkNamespace::Agent, MarkCode::Finish, Some(2));
+    clock.advance_ms(240);
+    rec.record_mark(1, MarkNamespace::Agent, MarkCode::FirstOutput, Some(1));
+
+    // -------------------------------------------------------------------------
+    // t = 3.80 s: Keyboard opens (explicit safe_area=34, keyboard=302 -> effective=302)
+    // Latest Agent #1 reply #70 mounts below keyboard occlusion line!
+    // -------------------------------------------------------------------------
+    clock.advance_ms(380);
+    let kb_vp = ViewportState {
+        w: 390.0,
+        h: 844.0,
+        insets: Insets {
+            safe_area: [47.0, 0.0, 34.0, 0.0],
+            keyboard: [0.0, 0.0, 302.0, 0.0],
+        },
+        scale_factor: 3.0,
+    };
+    rec.record_viewport_insets(1, kb_vp.clone());
+
+    rec.update_node(1, 30, 1, None, None, None, Some([390.0, 880.0]), None);
+    rec.register_node(reg_node(
+        1,
+        70,
+        Some(30),
+        ViewKindTag::View,
+        [16.0, 470.0, 326.0, 128.0],
+        NodeStyle {
+            bg: Some("#1E293BFF".to_string()),
+            border_color: Some("#38BDF8FF".to_string()),
+            border_width: 1.5,
+            radius: 14.0,
+            ..Default::default()
+        },
+        Some("message_anchor"),
+        Some("latest-reply"),
+        Some(PrivacyLevel::SafeStatic),
+        Some("Agent #1 · Offscreen Reply"),
+        ts_meta("#7DD3FCFF", 12.0, 700),
+        None,
+        PointerEventsMode::Auto,
+    ));
+    rec.record_mark(1, MarkNamespace::Agent, MarkCode::Finish, Some(1));
+
+    // -------------------------------------------------------------------------
+    // t = 4.60 s: Transparent Overlay Click-Swallow Incident!
+    // Invisible overlay #88 covers Send button #4 (pointerEvents=auto); user taps (340, 760)
+    // expecting Send (#4), but TouchStart hits #88 and NO Activation occurs on #4!
+    // -------------------------------------------------------------------------
+    if include_click_swallow_and_gap {
+        clock.set_us(4_650_000);
+        bind_s1(88, "overlay", Some("transparent-overlay"), PrivacyLevel::MaskText);
+        rec.register_node(reg_node(
+            1,
+            88,
+            Some(10),
+            ViewKindTag::Overlay,
+            [260.0, 710.0, 130.0, 100.0],
+            NodeStyle {
+                bg: Some("#EF444424".to_string()),
+                border_color: Some("#F87171AA".to_string()),
+                border_width: 1.0,
+                radius: 8.0,
+                opacity: 0.9,
+                ..Default::default()
+            },
+            Some("overlay"),
+            Some("transparent-overlay"),
+            Some(PrivacyLevel::MaskText),
+            None,
+            None,
+            None,
+            PointerEventsMode::Auto,
+        ));
+
+        // Smooth pointer glide to Send button, then click intercepted by overlay #88!
+        clock.advance_ms(120);
+        rec.record_pointer(1, PointerPhase::Move, 220.0, 680.0, None);
+        clock.advance_ms(45);
+        rec.record_pointer(1, PointerPhase::Move, 290.0, 730.0, None);
+        clock.advance_ms(45);
+        rec.record_pointer(1, PointerPhase::Down, 340.0, 760.0, None);
+
+        let (hit_ref, hit_res, _) = bridge.resolve_touch_target(1, 88);
+        rec.record_touch(
+            1,
+            TouchPhase::Start,
+            1,
+            340.0,
+            760.0,
+            Some([80.0, 50.0]),
+            hit_ref,
+            hit_res,
+        );
+        // Trigger on-demand L2 Native Probe corroborating overlay #88 sitting above Send #4 in Z-order!
+        clock.advance_ms(40);
+        rec.record_native_snapshot(
+            1,
+            rec.current_epoch(),
+            kb_vp,
+            vec![
+                NativeProbeNodeSnapshot {
+                    native_local_id: 1,
+                    parent_native_id: None,
+                    linked_node_id: Some(0),
+                    kind: ViewKindTag::Root,
+                    test_id_code: None,
+                    privacy: PrivacyLevel::MaskText,
+                    frame: [0.0, 0.0, 390.0, 844.0],
+                    hidden: false,
+                    alpha: 1.0,
+                    clips_to_bounds: true,
+                    z_order: 0,
+                },
+                NativeProbeNodeSnapshot {
+                    native_local_id: 2,
+                    parent_native_id: Some(1),
+                    linked_node_id: Some(4),
+                    kind: ViewKindTag::Button,
+                    test_id_code: Some("send-btn".to_string()),
+                    privacy: PrivacyLevel::SafeStatic,
+                    frame: [306.0, 740.0, 70.0, 42.0],
+                    hidden: false,
+                    alpha: 1.0,
+                    clips_to_bounds: false,
+                    z_order: 8,
+                },
+                NativeProbeNodeSnapshot {
+                    native_local_id: 3,
+                    parent_native_id: Some(1),
+                    linked_node_id: Some(88),
+                    kind: ViewKindTag::Overlay,
+                    test_id_code: Some("transparent-overlay".to_string()),
+                    privacy: PrivacyLevel::MaskText,
+                    frame: [260.0, 710.0, 130.0, 100.0],
+                    hidden: false,
+                    alpha: 0.14,
+                    clips_to_bounds: false,
+                    z_order: 12,
+                },
             ],
+            false,
             None,
         );
-        create_text(
-            &mut core,
-            ChatIds::UNAPPLIED_TXT,
-            ChatIds::UNAPPLIED_RAW,
-            ChatIds::UNAPPLIED_CARD,
-            "Pending Commit (Unapplied)",
-            &[
-                ("width", StyleValue::Number(220.0)),
-                ("height", StyleValue::Number(20.0)),
-            ],
-            Some("nsh-replay:safe-static"),
-        );
-        // Intentionally DO NOT call recorder.record_applied(&[b_unapplied])!
-        let _b_unapplied = sink
-            .submit_observed(core.commit().expect("unapplied commit"))
-            .unwrap();
-
-        // ---------------------------------------------------------------------
-        // t = 9.80s: Controlled Evidence Gap (overflow backpressure demonstration)
-        //            Recorder halts further delta application; player greys out gap.
-        // ---------------------------------------------------------------------
-        clock.set_us(9_800_000);
-        recorder.record_gap(GapCode::Overflow, 18);
-        clock.set_us(10_600_000);
-        recorder.record_mark(MarkNamespace::System, MarkCode::Error, None);
     }
 
-    let trace = recorder.finish().expect("finish recording");
-    validate_trace_file(&trace, ImportLimits::default()).expect("demo trace passes v2 validation");
+    // -------------------------------------------------------------------------
+    // t = 5.10 s: QA Bookmark right at the incident (keyboard occlusion + overlay swallow)
+    // -------------------------------------------------------------------------
+    clock.set_us(5_100_000);
+    rec.record_mark(1, MarkNamespace::Qa, MarkCode::Bookmark, None);
 
-    // Verify canary secret never leaked!
-    let json = serde_json::to_string(&trace).expect("serialize");
-    assert!(
-        !json.contains(SECRET_DRAFT_CANARY),
-        "FATAL: secret canary leaked into demo trace!"
+    // -------------------------------------------------------------------------
+    // t = 6.20 s: User dismisses overlay, scrolls list down to reveal Agent #1 reply #70
+    // -------------------------------------------------------------------------
+    clock.set_us(6_100_000);
+    if include_click_swallow_and_gap {
+        rec.unregister_node(1, 88, 1);
+    }
+    rec.record_pointer(1, PointerPhase::Scroll, 195.0, 420.0, None);
+    rec.record_scroll(
+        1,
+        30,
+        1,
+        [0.0, 96.0],
+        Some([390.0, 625.0]),
+        Some([390.0, 880.0]),
+        1.0,
+        false,
+    );
+    clock.advance_ms(80);
+    rec.record_pointer(1, PointerPhase::Scroll, 195.0, 320.0, None);
+    rec.record_scroll(
+        1,
+        30,
+        1,
+        [0.0, 248.0],
+        Some([390.0, 625.0]),
+        Some([390.0, 880.0]),
+        1.0,
+        true,
     );
 
+    // -------------------------------------------------------------------------
+    // t = 7.20 s: Optional bounded-queue overflow Gap demonstration
+    // -------------------------------------------------------------------------
+    if include_click_swallow_and_gap {
+        clock.set_us(7_200_000);
+        rec.record_gap(1, GapCode::Overflow, 18);
+    }
+
+    rec.finish().expect("finish v3 recorder")
+}
+
+/// Generates a real redacted L3 `nsh test --trace` sample demonstrating overlay interception
+/// and zero-length password redaction.
+fn build_l3_trace_sample() -> TraceFileV3 {
+    let raw_trace = [
+        "── mount: 14 items".to_string(),
+        "   Create { id: 1, kind: View }".to_string(),
+        "   Insert { parent: 0, child: 1, before: None }".to_string(),
+        "   Frame { id: 1, x: 0, y: 0, w: 390, h: 844 }".to_string(),
+        "   Create { id: 4, kind: Button }".to_string(),
+        "   Insert { parent: 1, child: 4, before: None }".to_string(),
+        "   ViewProps { id: 4, test_id: Some(\"send-btn\") }".to_string(),
+        "   Frame { id: 4, x: 290, y: 740, w: 84, h: 40 }".to_string(),
+        "   Create { id: 6, kind: Overlay }".to_string(),
+        "   Insert { parent: 1, child: 6, before: None }".to_string(),
+        "   ViewProps { id: 6, test_id: Some(\"transparent-overlay\") }".to_string(),
+        "   Frame { id: 6, x: 260, y: 720, w: 120, h: 80 }".to_string(),
+        "   Create { id: 8, kind: Input }".to_string(),
+        "   Insert { parent: 1, child: 8, before: None }".to_string(),
+        "   Input { id: 8, secure: true }".to_string(),
+        format!("── type(id:password, \"{SECRET_PASSWORD_CANARY}\"): 1 items"),
+        format!("   InputValue {{ id: 8, text: \"{SECRET_PASSWORD_CANARY}\", count: 30 }}"),
+        "── press(id:send, 320, 760): 2 items".to_string(),
+        "   Frame { id: 8, x: 16, y: 120, w: 358, h: 42 }".to_string(),
+        format!("   Text {{ id: 9, text: \"{SECRET_DRAFT_CANARY}\", content: 320x18 @ 0,0 }}"),
+    ]
+    .join("\n");
+
+    let (trace, _report) = import_nsh_test_trace(
+        &raw_trace,
+        TraceImportOptions {
+            target: "ios-simulator".to_string(),
+            nsh_rev: "0.11.1".to_string(),
+            session_id: "sess_dev_trace_l3_sample".to_string(),
+            ..Default::default()
+        },
+    )
+    .expect("import L3 trace sample");
     trace
 }
 
-fn benchmark_and_export_zst(label: &str, trace: &TraceFileV2, zst_path: &Path) {
-    let pretty_json = serde_json::to_vec_pretty(trace).expect("pretty json");
-    let compact_json = serde_json::to_vec(trace).expect("compact json");
+fn write_and_verify(
+    trace: &TraceFileV3,
+    json_path: &Path,
+    zst_path: Option<&Path>,
+    label: &str,
+) {
+    let report = validate_trace_file(trace, ImportLimits::default()).expect("valid v3 trace");
+    SessionRecorderV3::export_atomic_json(trace, json_path).expect("export json");
 
-    let t0 = Instant::now();
-    let json_zst = encode_nshrec_zst_with_encoding(trace, ContainerEncoding::Json, DEFAULT_ZSTD_LEVEL)
-        .expect("encode json+zst");
-    let json_zst_enc_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let json_text = std::fs::read_to_string(json_path).expect("read json");
+    assert!(
+        !json_text.contains(SECRET_DRAFT_CANARY),
+        "CANARY leaked into {label}!"
+    );
+    assert!(
+        !json_text.contains(SECRET_PASSWORD_CANARY),
+        "PASSWORD CANARY leaked into {label}!"
+    );
+    assert!(
+        !json_text.contains("charLen"),
+        "charLen leaked into {label}!"
+    );
 
-    let t1 = Instant::now();
-    let (decoded_json_zst, _, _) =
-        decode_nshrec_zst(&json_zst, ImportLimits::default()).expect("decode json+zst");
-    let json_zst_dec_ms = t1.elapsed().as_secs_f64() * 1000.0;
-    assert_eq!(decoded_json_zst.events.len(), trace.events.len());
+    if let Some(zst) = zst_path {
+        let t0 = Instant::now();
+        let zst_bytes =
+            encode_nshrec_zst_with_encoding(trace, ContainerEncoding::Json, DEFAULT_ZSTD_LEVEL)
+                .expect("encode zst");
+        let enc_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        std::fs::write(zst, &zst_bytes).expect("write zst");
 
-    let t2 = Instant::now();
-    let mp_zst = encode_nshrec_zst_with_encoding(
-        trace,
-        ContainerEncoding::MessagePack,
-        DEFAULT_ZSTD_LEVEL,
+        let t1 = Instant::now();
+        let (decoded, header, _) =
+            decode_nshrec_zst(&zst_bytes, ImportLimits::default()).expect("decode zst");
+        let dec_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(decoded, *trace);
+        assert_eq!(header.major, 3);
+
+        println!(
+            "[{label}] v3.0 OK | surfaces={} events={} gaps={} | JSON={} B -> .nshrec.zst={} B ({:.2}x) | enc={:.2}ms dec={:.2}ms",
+            report.surface_count,
+            report.event_count,
+            report.gap_count,
+            json_text.len(),
+            zst_bytes.len(),
+            json_text.len() as f64 / zst_bytes.len().max(1) as f64,
+            enc_ms,
+            dec_ms
+        );
+    } else {
+        println!(
+            "[{label}] v3.0 OK | surfaces={} events={} gaps={} | JSON={} B",
+            report.surface_count,
+            report.event_count,
+            report.gap_count,
+            json_text.len()
+        );
+    }
+}
+
+fn cmd_import_trace(args: &[String]) {
+    let mut target = "headless".to_string();
+    let mut nsh_rev = "unknown".to_string();
+    let mut input_path = "-".to_string();
+    let mut output_path: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--target" if i + 1 < args.len() => {
+                target = args[i + 1].clone();
+                i += 2;
+            }
+            "--nsh-rev" if i + 1 < args.len() => {
+                nsh_rev = args[i + 1].clone();
+                i += 2;
+            }
+            "--input" if i + 1 < args.len() => {
+                input_path = args[i + 1].clone();
+                i += 2;
+            }
+            "--output" if i + 1 < args.len() => {
+                output_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            other => {
+                eprintln!("Unknown argument for import-trace: {other}");
+                std::process::exit(2);
+            }
+        }
+    }
+
+    let raw = if input_path == "-" {
+        let mut buf = String::new();
+        std::io::stdin()
+            .read_to_string(&mut buf)
+            .expect("read trace from stdin");
+        buf
+    } else {
+        std::fs::read_to_string(&input_path).expect("read trace file")
+    };
+
+    let (trace, report) = import_nsh_test_trace(
+        &raw,
+        TraceImportOptions {
+            target,
+            nsh_rev,
+            ..Default::default()
+        },
     )
-    .expect("encode msgpack+zst");
-    let mp_zst_enc_ms = t2.elapsed().as_secs_f64() * 1000.0;
+    .expect("import_nsh_test_trace failed");
 
-    let t3 = Instant::now();
-    let (decoded_mp_zst, _, _) =
-        decode_nshrec_zst(&mp_zst, ImportLimits::default()).expect("decode msgpack+zst");
-    let mp_zst_dec_ms = t3.elapsed().as_secs_f64() * 1000.0;
-    assert_eq!(decoded_mp_zst.events.len(), trace.events.len());
+    validate_trace_file(&trace, ImportLimits::default()).expect("imported v3 trace validation");
 
-    SessionRecorder::export_zst_atomic(trace, zst_path).expect("atomic export .nshrec.zst");
-
-    let pretty_len = pretty_json.len();
-    let compact_len = compact_json.len();
-    let json_zst_len = json_zst.len();
-    let mp_zst_len = mp_zst.len();
-    let ratio_vs_pretty = pretty_len as f64 / json_zst_len as f64;
-    let savings_vs_pretty = (1.0 - (json_zst_len as f64 / pretty_len as f64)) * 100.0;
-    let ratio_vs_compact = compact_len as f64 / json_zst_len as f64;
-    let mp_ratio_vs_pretty = pretty_len as f64 / mp_zst_len as f64;
+    let out = output_path.unwrap_or_else(|| PathBuf::from("imported-trace.nshrec.zst"));
+    if out.extension().and_then(|e| e.to_str()) == Some("json") {
+        SessionRecorderV3::export_atomic_json(&trace, &out).expect("write json");
+    } else {
+        SessionRecorderV3::export_atomic_zst(&trace, &out).expect("write zst");
+    }
 
     println!(
-        "[Benchmark: {label}] events={} | Pretty JSON={} B | Compact JSON={} B | JSON+Zstd (.nshrec.zst)={} B ({ratio_vs_pretty:.2}x / -{savings_vs_pretty:.1}% vs pretty, {ratio_vs_compact:.2}x vs compact, enc={json_zst_enc_ms:.2}ms dec={json_zst_dec_ms:.2}ms) | MsgPack+Zstd={} B ({mp_ratio_vs_pretty:.2}x vs pretty, enc={mp_zst_enc_ms:.2}ms dec={mp_zst_dec_ms:.2}ms) -> {}",
-        trace.events.len(),
-        pretty_len,
-        compact_len,
-        json_zst_len,
-        mp_zst_len,
-        zst_path.display(),
+        "[import-trace OK] batches={} items={} redacted_text={} redacted_input={} gaps={} -> {}",
+        report.batches_parsed,
+        report.items_parsed,
+        report.redacted_text_items,
+        report.redacted_input_items,
+        report.gaps_emitted,
+        out.display()
+    );
+}
+
+fn cmd_convert(input: &Path, output: &Path) {
+    let raw = std::fs::read(input).expect("read input trace");
+    let (trace, _, report) =
+        decode_any_trace_bytes(&raw, ImportLimits::default()).expect("decode & validate trace");
+    if output.extension().and_then(|e| e.to_str()) == Some("json") {
+        SessionRecorderV3::export_atomic_json(&trace, output).expect("write json");
+    } else {
+        SessionRecorderV3::export_atomic_zst(&trace, output).expect("write zst");
+    }
+    println!(
+        "[convert OK] {} -> {} (events={}, surfaces={}, upgraded_from_v2={})",
+        input.display(),
+        output.display(),
+        report.event_count,
+        report.surface_count,
+        report.upgraded_from_v2
+    );
+}
+
+fn cmd_validate(input: &Path) {
+    let raw = std::fs::read(input).expect("read trace");
+    let (trace, header, report) =
+        decode_any_trace_bytes(&raw, ImportLimits::default()).expect("validate trace");
+    println!(
+        "[validate OK] {} | schema=v{} | container={} | surfaces={} events={} gaps={} upgraded_from_v2={}",
+        input.display(),
+        trace.version,
+        header.map_or("json".to_string(), |h| format!("NSHR v{}.{}", h.major, h.minor)),
+        report.surface_count,
+        report.event_count,
+        report.gap_count,
+        report.upgraded_from_v2
     );
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("--convert") {
-        let input = PathBuf::from(
-            args.get(2)
-                .expect("Usage: nsh-replay-demo --convert <input.nshrec.json> [output.nshrec.zst]"),
-        );
-        let output = args.get(3).map(PathBuf::from).unwrap_or_else(|| {
-            let s = input.to_string_lossy();
-            if let Some(prefix) = s.strip_suffix(".nshrec.json") {
-                PathBuf::from(format!("{prefix}.nshrec.zst"))
-            } else {
-                input.with_extension("nshrec.zst")
+    if args.len() >= 2 {
+        match args[1].as_str() {
+            "import-trace" => {
+                cmd_import_trace(&args[2..]);
+                return;
             }
-        });
-        let raw = std::fs::read(&input).expect("read input trace");
-        let (trace, _) = validate_trace_bytes(&raw, ImportLimits::default()).expect("valid input trace");
-        benchmark_and_export_zst(&input.display().to_string(), &trace, &output);
-        return;
+            "convert" | "--convert" if args.len() == 4 => {
+                cmd_convert(Path::new(&args[2]), Path::new(&args[3]));
+                return;
+            }
+            "validate" if args.len() == 3 => {
+                cmd_validate(Path::new(&args[2]));
+                return;
+            }
+            "--help" | "-h" => {
+                println!("Usage:");
+                println!("  nsh-replay-demo                                     # Generate v3.0 demo fixtures");
+                println!("  nsh-replay-demo import-trace [--target ios] [--nsh-rev sha] [--input -|file] [--output out.nshrec.zst]");
+                println!("  nsh-replay-demo convert <in> <out>                  # Convert / upgrade v2 or v3 trace");
+                println!("  nsh-replay-demo validate <file>                     # Validate v3 or v2 trace");
+                return;
+            }
+            _ => {}
+        }
     }
 
-    let out_arg = args.get(1).cloned();
-    let main_path = out_arg
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("demo.nshrec.json"));
-    let main_zst_path = PathBuf::from("demo.nshrec.zst");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
 
-    let main_trace = run_chat_scenario(true);
-    SessionRecorder::export_atomic(&main_trace, &main_path)
-        .expect("atomic export demo.nshrec.json");
-    benchmark_and_export_zst("demo", &main_trace, &main_zst_path);
-
-    let clean_path = PathBuf::from("web/src/demo-clean.nshrec.json");
-    let clean_trace = run_chat_scenario(false);
-    SessionRecorder::export_atomic(&clean_trace, &clean_path)
-        .expect("atomic export demo-clean.nshrec.json");
-
-    let real_macos_json = PathBuf::from("real-macos-demo.nshrec.json");
-    let real_macos_zst = PathBuf::from("real-macos-demo.nshrec.zst");
-    if real_macos_json.exists() {
-        let raw = std::fs::read(&real_macos_json).expect("read real-macos-demo.nshrec.json");
-        let (real_trace, _) =
-            validate_trace_bytes(&raw, ImportLimits::default()).expect("valid real macos trace");
-        benchmark_and_export_zst("real-macos-demo", &real_trace, &real_macos_zst);
-    }
-
-    println!(
-        "Exported main trace: {} ({} events, {} committed batches, {} applied, gaps={}, status={:?})",
-        main_path.display(),
-        main_trace.events.len(),
-        main_trace.integrity.committed_batches,
-        main_trace.integrity.applied_batches,
-        main_trace.integrity.gap_count,
-        main_trace.integrity.status,
+    let diag = run_v3_multi_surface_scenario(true);
+    write_and_verify(
+        &diag,
+        &root.join("demo.nshrec.json"),
+        Some(&root.join("demo.nshrec.zst")),
+        "demo-v3-diag",
     );
-    println!(
-        "Exported clean trace: {} ({} events, {} committed batches, {} applied, status={:?})",
-        clean_path.display(),
-        clean_trace.events.len(),
-        clean_trace.integrity.committed_batches,
-        clean_trace.integrity.applied_batches,
-        clean_trace.integrity.status,
+
+    let clean = run_v3_multi_surface_scenario(false);
+    write_and_verify(
+        &clean,
+        &root.join("web/src/demo-clean.nshrec.json"),
+        None,
+        "demo-v3-clean",
+    );
+
+    let l3 = build_l3_trace_sample();
+    write_and_verify(
+        &l3,
+        &root.join("web/src/demo-trace-l3.nshrec.json"),
+        None,
+        "demo-v3-trace-l3",
     );
 }

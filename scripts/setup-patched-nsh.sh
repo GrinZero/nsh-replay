@@ -12,14 +12,11 @@ mkdir -p "$(dirname "${VENDOR_DIR}")"
 if [[ ! -d "${VENDOR_DIR}/.git" ]]; then
   echo "[setup-patched-nsh] Preparing isolated checkout at ${VENDOR_DIR} (rev ${NSH_REV})..."
   LOCAL_SRC=""
-  for candidate in "${NSH_LOCAL_MIRROR:-}" "/Users/bugyaluwang/project/nsh"; do
-    if [[ -n "${candidate}" && -d "${candidate}/.git" ]]; then
-      if git -C "${candidate}" cat-file -e "${NSH_REV}^{commit}" 2>/dev/null; then
-        LOCAL_SRC="${candidate}"
-        break
-      fi
+  if [[ -n "${NSH_LOCAL_MIRROR:-}" && -d "${NSH_LOCAL_MIRROR}/.git" ]]; then
+    if git -C "${NSH_LOCAL_MIRROR}" cat-file -e "${NSH_REV}^{commit}" 2>/dev/null; then
+      LOCAL_SRC="${NSH_LOCAL_MIRROR}"
     fi
-  done
+  fi
 
   if [[ -n "${LOCAL_SRC}" ]]; then
     # Read-only clone from local mirror; never mutates LOCAL_SRC.

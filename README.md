@@ -1,66 +1,84 @@
 # nsh-replay
 
-NSH 原生结构化 Session Replay（协议 v2.0）完整可运行 MVP，面向客户端、QA 与 Agent 工程团队，用于回答：
+**English** · [简体中文](README.zh-CN.md)
 
-> 当用户说「点了发送，界面没反应」时，能否用一份脱敏的本地文件，在离线浏览器中准确还原最后一次可确认的交互、并发业务标记与界面提交变化，并诚实区分「引擎已提交」「平台已应用」「实际显示未知」与「证据缺失」？
+Structured, privacy-first session replay for native [NSH](https://github.com/longbridge/nsh) apps (Protocol v2.0) with compact `.nshrec.zst` archives and a 100% offline single-file HTML player.
 
-## 架构概览
+When a user reports *"I tapped Send and nothing happened"*, `nsh-replay` turns a redacted local recording into deterministic UI playback—showing the last verified tap, smooth pointer/scroll trails, concurrent request marks, collapsible UI tree state, and honest evidence boundaries (**Engine Committed**, **Platform Applied**, **Display Unknown**, and **Evidence Gap**).
 
-- **上游锁定基线**：通过 Cargo git 依赖固定指向 `longbridge/nsh` `6a83ed73fcc82f3be54057e7eb786f47c81637b2`（NSH `0.11.1`，完整包含 `MountItem::FrameFrom`、`FrameContent`、`TreeOrder`、`Overflow`、`InputValue`、`ModalConfig` 等），克隆后可独立编译，不依赖本地旧版工作树。
-- **零侵入挂载捕获**：`ObservingMountSink<S: MountSink>` 直接装饰 `nsh-engine` 的 `MountSink` 边界捕获真实 `MountBatch`，无需修改 `nsh-core` / `nsh-engine`。另在 [`patches/nsh-mount-observer.patch.md`](patches/nsh-mount-observer.patch.md) 提供面向直接驱动 `Core` 的宿主的最小只读 Observer 补丁设计说明。
-- **隐私优先（跨线程前脱敏）**：严格遵循 `MaskSubtree > MaskText > SafeStatic` 优先级，默认全遮罩；`Input` 仅记录 `len + composing + secure`（零明文）；`MaskSubtree` 剥离所有内部子节点与精细点击坐标；业务标记仅允许编译期静态枚举码表（`namespace + code + request?`），禁止任意自由文本或业务 JSON。
-- **系统鲁棒性**：单写入线程 + 有界队列非阻塞背压；滚动中间值 ≤ 30 Hz 合并且结束强制采集（绝不与 `ScrollBy` 二次累加）；结构丢包后立刻写入 `gap` 并停止应用后续增量（禁止从损坏镜像静默恢复）；周期性 `checkpoint` + 5 分钟 / 16 MiB 按检查点区间环形淘汰；临时文件 + `sync_all` + `rename` 原子导出 + 分段校验和截断检测；镜像与检查器历史按 `(surface, epoch, NodeId, createdSeq)` 区分生命周期以兼容 NSH 0.11+ `core/cull.rs` 裁剪重挂。
-- **100% 离线 Web 回放器**：单文件 [`nsh-replay.html`](nsh-replay.html) 内置严格 CSP（`default-src 'none'; connect-src 'none'`）、零外部 CDN/网络请求、全量 `textContent` 防 XSS、黑白双主题、三态证据徽标、System Keyboard Inset 占位带、三轨时间轴与灰色证据缺口层。
+## Native Window vs. Offline Replay
 
-## 目录结构
+Real macOS AppKit capture (`nsh-platform-macos` + QuickJS TSX) replayed deterministically in [`nsh-replay.html`](nsh-replay.html) with zero network requests:
 
-```text
-nsh-replay/
-├── Cargo.toml
-├── crates/
-│   ├── nsh-replay-protocol/   # v2.0 协议、静态码表、隐私策略、确定性镜像与导入校验
-│   ├── nsh-replay-recorder/   # ObservingMountSink、单写入线程、背压/gap、checkpoint、原子导出
-│   └── nsh-replay-demo/       # 真实 nsh-core::Core 驱动 Super-LOOI 聊天场景导出 demo.nshrec.json
-├── examples/
-│   └── macos-demo/            # 真实 macOS 原生 NSH Demo App（QuickJS TSX + nsh-platform-macos AppKit 窗口）
-├── patches/
-│   ├── nsh-macos-observer.patch     # 极简默认关闭零开销的 nsh-platform-macos 观测补丁（5 文件）
-│   └── nsh-mount-observer.patch.md
-├── scripts/
-│   ├── setup-patched-nsh.sh   # 隔离拉取 longbridge/nsh@6a83ed73f 至 .nsh-vendor/ 并打观测补丁
-│   └── run-macos-demo.sh      # 一键初始化补丁并启动真实 macOS 原生 NSH Demo 窗口
-├── web/
-│   ├── src/                   # engine.mjs / app.mjs / styles.css / template.html
-│   ├── build.mjs              # 离线单文件构建器 -> nsh-replay.html
-│   └── tests/                 # engine.test.mjs (Node) & browser.smoke.mjs (Playwright Chromium)
-├── demo.nshrec.json           # 脚本驱动真实 nsh-core::Core 录制产物
-├── real-macos-demo.nshrec.json # 真机 macOS AppKit + QuickJS TSX 实录产物
-├── nsh-replay.html            # 100% 离线单文件播放器
-└── artifacts/                 # 真机原生窗口与 Chromium 回放高清对照截图
-```
+| Real macOS Native NSH Window | 100% Offline Single-File Replay |
+| :---: | :---: |
+| ![Real macOS Native NSH Window](artifacts/06-real-macos-main.png) | ![Offline Replay of macOS Capture](artifacts/09-replay-real-main.png) |
 
-## 快速复现与验证
+| Collapsible Tree Outline & Offscreen Filter (Light) | Smooth Virtual Cursor & Scroll Swipe Trails (Dark) |
+| :---: | :---: |
+| ![Tree Outline and Offscreen Filter](artifacts/13-tree-outline-light.png) | ![Virtual Cursor and Scroll Swipe Trails](artifacts/14-trails-dark.png) |
 
-需要稳定版 Rust 与 Node.js 22+：
+## Quick Start
+
+Requires stable **Rust** (Edition 2024) and **Node.js 22+**.
 
 ```sh
-# 1. 运行全量 Rust 单元测试（A01 / A02 / A04 / A05 / A07 / 环形淘汰 / cull 重挂）
-cargo test --workspace
-
-# 2. 驱动真实 nsh-core::Core 生成 demo.nshrec.json 与无缺口对照会话
+# 1. Generate redacted demo traces (.nshrec.json + .nshrec.zst) from real nsh-core::Core
 cargo run -p nsh-replay-demo
 
-# 3. 构建 100% 离线单文件 Web 播放器 nsh-replay.html
-node web/build.mjs
+# 2. Open the zero-network single-file player (import any .nshrec.zst or .nshrec.json)
+open nsh-replay.html
 
-# 4. 运行 Node 自动化验收（A01 / A02 / A04 / A05 / A06 100次随机 Seek 基准）
-node --test web/tests/engine.test.mjs
-
-# 5. 运行 Chromium 真机交互、零外网请求与高清视觉截图验收
-node web/tests/browser.smoke.mjs
-
-# 6. 一键拉起真实 macOS 原生 NSH Demo App（自动隔离准备 .nsh-vendor/ 并打极简补丁）
+# 3. (Optional, macOS) Launch the real native NSH Demo App with opt-in observer patch
 ./scripts/run-macos-demo.sh
 ```
 
-在 macOS 原生 Demo 窗口中可直接输入文本发送（触发双路并发流式回复与静态枚举 Mark）、滚轮滚动列表、开关隐私浮层 Modal、点击「标记问题」与「导出回放」生成 `real-macos-demo.nshrec.json`，随后点击「回放器」或直接打开 `nsh-replay.html` 导入校验。
+Convert any `.nshrec.json` file to a verified `.nshrec.zst` archive (`NSHR` magic + protocol version + IEEE CRC32 + Zstd payload):
+
+```sh
+cargo run -p nsh-replay-demo -- --convert real-macos-demo.nshrec.json real-macos-demo.nshrec.zst
+```
+
+Inside [`nsh-replay.html`](nsh-replay.html), use **导出独立 HTML** (Export Standalone HTML) in the top bar to package the currently loaded redacted session into a standalone `.replay.html` file that anyone can double-click and inspect offline.
+
+## Compression & Seek Benchmarks
+
+Measured on Apple Silicon (`cargo run --release -p nsh-replay-demo`, Zstd level 3, and `node --test web/tests/engine.test.mjs`):
+
+| Session | Events | Pretty JSON | Compact JSON | `.nshrec.zst` (JSON+Zstd) | Ratio vs. Pretty | Rust Enc / Dec | Browser JS Decode | MsgPack+Zstd (ref) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `demo` (headless `nsh-core`) | 63 | 59,478 B | 28,416 B | **4,801 B** | **12.39×** (-91.9%) | 0.76 ms / 2.17 ms | ~2.6 ms | 4,631 B (12.84×) |
+| `real-macos-demo` (AppKit) | 40 | 221,757 B | 96,461 B | **8,843 B** | **25.08×** (-96.0%) | 0.78 ms / 3.40 ms | ~2.1 ms | 8,210 B (27.01×) |
+
+- **Format choice**: JSON+Zstd achieves ~96% of MessagePack+Zstd compression while keeping zero-dependency native `JSON.parse` inside the offline browser player (with vendored pure-JS RFC 8878 Zstd decompression, ~24 KiB, 0 CDN calls).
+- **Random Seek accuracy & speed**: 100/100 deterministic random seeks match forward playback identically with **p50 = 0.016 ms**, **p95 = 0.028 ms**, **max = 0.115 ms** (checkpoint-indexed replay).
+
+## Privacy & Three-State Evidence Guarantees
+
+| Guarantee | Behavior in Protocol v2.0 |
+| :--- | :--- |
+| **Default-deny text redaction** | Strict precedence `MaskSubtree > MaskText > SafeStatic`. Raw text is redacted synchronously before crossing into the writer thread; only exact allowlisted static UI labels survive. |
+| **Zero-plaintext inputs** | Native `Input` records `{ len, composing, secure }` only—never raw keystrokes, values, or placeholders. |
+| **Zero fine coords in `MaskSubtree`** | Inner child nodes are stripped; continuous `pointer` trail samples inside `MaskSubtree` are dropped completely; discrete taps snap to the outer container center (`masked: true`). |
+| **Static enum business marks** | Business marks only accept compile-time enum pairs (`namespace + code + request?`). Arbitrary free text or business JSON is forbidden. |
+| **Honest three-state evidence** | Separately attests **Engine Committed** (`commit`), **Platform Applied** (`applied`), and **On-Screen Display Unknown**. On bounded-queue overflow, writes an explicit `gap` and halts delta inference instead of silently recovering from corrupted state. |
+| **100% offline player CSP** | Enforces `default-src 'none'; connect-src 'none'`, renders exclusively via `textContent`, and validates CRC32, bounds, cycles, and truncation on import. |
+
+## Host Integration & Minimal macOS Patch
+
+- **Zero-invasion default (`nsh-engine`)**: Wrap any `MountSink` with `ObservingMountSink<S>`—**0 lines changed** in `nsh-core` or `nsh-engine` (pinned to `longbridge/nsh` `6a83ed73f`, NSH `0.11.1`). See [`patches/nsh-mount-observer.patch.md`](patches/nsh-mount-observer.patch.md) for direct `Core` integration.
+- **Opt-in macOS platform hooks**: [`patches/nsh-macos-observer.patch`](patches/nsh-macos-observer.patch) adds a disabled-by-default `PlatformObserver` trait across 5 files in `nsh-platform-macos` (single relaxed atomic guard when off) to capture `on_commit`, `on_applied`, `on_tap`, `on_pointer_move`, `on_pointer_scroll`, `on_scroll`, `on_viewport`, and pre-redacted `on_input_state`.
+
+## Caveats
+
+- v2.0 records structured UI geometry, styles, scroll offsets, throttled pointer trails, and redacted text—not raw pixels, GPU shaders, WebView DOMs, or video frames (rendered as explicit redacted placeholders).
+- Platform confirmation proves the UI thread applied a `MountBatch`; physical display compositing remains explicitly reported as *Unknown*.
+- Standalone `.nshrec.zst` browser decoding currently supports the default `JSON + Zstd` container encoding (`encoding = 1`); `MessagePack + Zstd` (`encoding = 2`) is supported by the Rust crates for size/speed benchmarking.
+
+## Contributing
+
+Repository layout, test suites, CI consistency rules, and macOS patch maintenance live in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+## License
+
+**TBD** — Open-source license (e.g. Apache-2.0 / MIT / AGPL-3.0) and canonical public repository ownership are pending maintainer sign-off prior to public release.

@@ -110,15 +110,15 @@
     "committedBatches": 11,
     "appliedBatches": 10,
     "evictedCheckpoints": 0,
-    "eventCount": 45,
-    "eventsChecksum": "6b24e741cef83508",
+    "eventCount": 63,
+    "eventsChecksum": "75e72975a6a54c33",
     "segmentChecksums": [
       {
         "startSeq": 1,
-        "endSeq": 45,
-        "eventCount": 45,
-        "byteLen": 21615,
-        "fnv1a64": "6b24e741cef83508"
+        "endSeq": 63,
+        "eventCount": 63,
+        "byteLen": 26273,
+        "fnv1a64": "75e72975a6a54c33"
       }
     ],
     "stopReason": null
@@ -537,28 +537,56 @@
           "id": 21,
           "display": "Super-LOOI",
           "masked": false,
-          "char_len": 10
+          "char_len": 10,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         },
         {
           "op": "text",
           "id": 23,
           "display": "Online",
           "masked": false,
-          "char_len": 6
+          "char_len": 6,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         },
         {
           "op": "text",
           "id": 26,
           "display": "标记问题",
           "masked": false,
-          "char_len": 4
+          "char_len": 4,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         },
         {
           "op": "text",
           "id": 93,
           "display": "发送",
           "masked": false,
-          "char_len": 2
+          "char_len": 2,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         },
         {
           "op": "style",
@@ -586,14 +614,28 @@
           "id": 32,
           "display": "Agent",
           "masked": false,
-          "char_len": 5
+          "char_len": 5,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         },
         {
           "op": "text",
           "id": 34,
           "display": "[MASKED · 49 chars]",
           "masked": true,
-          "char_len": 49
+          "char_len": 49,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         },
         {
           "op": "tree_order",
@@ -764,6 +806,13 @@
             "text": "Super-LOOI",
             "textMasked": false,
             "textCharLen": 10,
+            "textStyle": {
+              "color": "#000000FF",
+              "fontSize": 14.0,
+              "fontWeight": 400,
+              "textAlign": "left",
+              "noWrap": false
+            },
             "scrollOffset": [
               0.0,
               0.0
@@ -796,6 +845,13 @@
             "text": "Online",
             "textMasked": false,
             "textCharLen": 6,
+            "textStyle": {
+              "color": "#000000FF",
+              "fontSize": 14.0,
+              "fontWeight": 400,
+              "textAlign": "left",
+              "noWrap": false
+            },
             "scrollOffset": [
               0.0,
               0.0
@@ -860,6 +916,13 @@
             "text": "标记问题",
             "textMasked": false,
             "textCharLen": 4,
+            "textStyle": {
+              "color": "#000000FF",
+              "fontSize": 14.0,
+              "fontWeight": 400,
+              "textAlign": "left",
+              "noWrap": false
+            },
             "scrollOffset": [
               0.0,
               0.0
@@ -962,6 +1025,13 @@
             "text": "Agent",
             "textMasked": false,
             "textCharLen": 5,
+            "textStyle": {
+              "color": "#000000FF",
+              "fontSize": 14.0,
+              "fontWeight": 400,
+              "textAlign": "left",
+              "noWrap": false
+            },
             "scrollOffset": [
               0.0,
               0.0
@@ -993,6 +1063,13 @@
             "text": "[MASKED · 49 chars]",
             "textMasked": true,
             "textCharLen": 49,
+            "textStyle": {
+              "color": "#000000FF",
+              "fontSize": 14.0,
+              "fontWeight": 400,
+              "textAlign": "left",
+              "noWrap": false
+            },
             "scrollOffset": [
               0.0,
               0.0
@@ -1164,6 +1241,13 @@
             "text": "发送",
             "textMasked": false,
             "textCharLen": 2,
+            "textStyle": {
+              "color": "#000000FF",
+              "fontSize": 14.0,
+              "fontWeight": 400,
+              "textAlign": "left",
+              "noWrap": false
+            },
             "scrollOffset": [
               0.0,
               0.0
@@ -1212,6 +1296,39 @@
     },
     {
       "seq": 4,
+      "tUs": 420000,
+      "surface": 1,
+      "epoch": 1,
+      "kind": "pointer",
+      "x": 72.0,
+      "y": 132.0,
+      "phase": "move",
+      "masked": false
+    },
+    {
+      "seq": 5,
+      "tUs": 465000,
+      "surface": 1,
+      "epoch": 1,
+      "kind": "pointer",
+      "x": 90.0,
+      "y": 152.0,
+      "phase": "move",
+      "masked": false
+    },
+    {
+      "seq": 6,
+      "tUs": 515000,
+      "surface": 1,
+      "epoch": 1,
+      "kind": "pointer",
+      "x": 106.0,
+      "y": 174.0,
+      "phase": "move",
+      "masked": false
+    },
+    {
+      "seq": 7,
       "tUs": 700000,
       "surface": 1,
       "epoch": 1,
@@ -1222,7 +1339,51 @@
       "masked": true
     },
     {
-      "seq": 5,
+      "seq": 8,
+      "tUs": 820000,
+      "surface": 1,
+      "epoch": 1,
+      "kind": "pointer",
+      "x": 168.0,
+      "y": 420.0,
+      "phase": "move",
+      "masked": false
+    },
+    {
+      "seq": 9,
+      "tUs": 865000,
+      "surface": 1,
+      "epoch": 1,
+      "kind": "pointer",
+      "x": 162.0,
+      "y": 540.0,
+      "phase": "move",
+      "masked": false
+    },
+    {
+      "seq": 10,
+      "tUs": 915000,
+      "surface": 1,
+      "epoch": 1,
+      "kind": "pointer",
+      "x": 156.0,
+      "y": 665.0,
+      "phase": "move",
+      "masked": false
+    },
+    {
+      "seq": 11,
+      "tUs": 960000,
+      "surface": 1,
+      "epoch": 1,
+      "kind": "pointer",
+      "x": 153.0,
+      "y": 742.0,
+      "phase": "move",
+      "masked": false
+    },
+    {
+      "seq": 12,
       "tUs": 1000000,
       "surface": 1,
       "epoch": 1,
@@ -1233,7 +1394,7 @@
       "masked": false
     },
     {
-      "seq": 6,
+      "seq": 13,
       "tUs": 1120000,
       "surface": 1,
       "epoch": 1,
@@ -1248,7 +1409,7 @@
       ]
     },
     {
-      "seq": 7,
+      "seq": 14,
       "tUs": 1120000,
       "surface": 1,
       "epoch": 1,
@@ -1275,7 +1436,7 @@
       "skipped": 0
     },
     {
-      "seq": 8,
+      "seq": 15,
       "tUs": 1131000,
       "surface": 1,
       "epoch": 1,
@@ -1285,7 +1446,7 @@
       ]
     },
     {
-      "seq": 9,
+      "seq": 16,
       "tUs": 1320000,
       "surface": 1,
       "epoch": 1,
@@ -1303,7 +1464,7 @@
       "skipped": 0
     },
     {
-      "seq": 10,
+      "seq": 17,
       "tUs": 1328000,
       "surface": 1,
       "epoch": 1,
@@ -1313,7 +1474,7 @@
       ]
     },
     {
-      "seq": 11,
+      "seq": 18,
       "tUs": 1520000,
       "surface": 1,
       "epoch": 1,
@@ -1331,7 +1492,7 @@
       "skipped": 0
     },
     {
-      "seq": 12,
+      "seq": 19,
       "tUs": 1529000,
       "surface": 1,
       "epoch": 1,
@@ -1341,7 +1502,40 @@
       ]
     },
     {
-      "seq": 13,
+      "seq": 20,
+      "tUs": 1640000,
+      "surface": 1,
+      "epoch": 1,
+      "kind": "pointer",
+      "x": 210.0,
+      "y": 518.0,
+      "phase": "move",
+      "masked": false
+    },
+    {
+      "seq": 21,
+      "tUs": 1690000,
+      "surface": 1,
+      "epoch": 1,
+      "kind": "pointer",
+      "x": 268.0,
+      "y": 516.0,
+      "phase": "move",
+      "masked": false
+    },
+    {
+      "seq": 22,
+      "tUs": 1745000,
+      "surface": 1,
+      "epoch": 1,
+      "kind": "pointer",
+      "x": 316.0,
+      "y": 514.0,
+      "phase": "move",
+      "masked": false
+    },
+    {
+      "seq": 23,
       "tUs": 1800000,
       "surface": 1,
       "epoch": 1,
@@ -1352,7 +1546,7 @@
       "masked": false
     },
     {
-      "seq": 14,
+      "seq": 24,
       "tUs": 1800000,
       "surface": 1,
       "epoch": 1,
@@ -1362,7 +1556,7 @@
       "request": 1
     },
     {
-      "seq": 15,
+      "seq": 25,
       "tUs": 1800000,
       "surface": 1,
       "epoch": 1,
@@ -1372,7 +1566,7 @@
       "request": 1
     },
     {
-      "seq": 16,
+      "seq": 26,
       "tUs": 1800000,
       "surface": 1,
       "epoch": 1,
@@ -1547,7 +1741,14 @@
           "id": 81,
           "display": "Sending...",
           "masked": false,
-          "char_len": 10
+          "char_len": 10,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         },
         {
           "op": "style",
@@ -1574,21 +1775,42 @@
           "id": 54,
           "display": "Agent #1 · Streaming",
           "masked": false,
-          "char_len": 20
+          "char_len": 20,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         },
         {
           "op": "text",
           "id": 56,
           "display": "[MASKED · 35 chars]",
           "masked": true,
-          "char_len": 35
+          "char_len": 35,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         },
         {
           "op": "text",
           "id": 51,
           "display": "[MASKED · 42 chars]",
           "masked": true,
-          "char_len": 42
+          "char_len": 42,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         },
         {
           "op": "tree_order",
@@ -1622,7 +1844,7 @@
       "skipped": 2
     },
     {
-      "seq": 17,
+      "seq": 27,
       "tUs": 1814000,
       "surface": 1,
       "epoch": 1,
@@ -1632,7 +1854,7 @@
       ]
     },
     {
-      "seq": 18,
+      "seq": 28,
       "tUs": 2500000,
       "surface": 1,
       "epoch": 1,
@@ -1643,7 +1865,7 @@
       "masked": false
     },
     {
-      "seq": 19,
+      "seq": 29,
       "tUs": 2500000,
       "surface": 1,
       "epoch": 1,
@@ -1653,7 +1875,7 @@
       "request": 2
     },
     {
-      "seq": 20,
+      "seq": 30,
       "tUs": 2500000,
       "surface": 1,
       "epoch": 1,
@@ -1663,7 +1885,7 @@
       "request": 2
     },
     {
-      "seq": 21,
+      "seq": 31,
       "tUs": 2500000,
       "surface": 1,
       "epoch": 1,
@@ -1801,21 +2023,42 @@
           "id": 64,
           "display": "Agent #2 · Thinking...",
           "masked": false,
-          "char_len": 22
+          "char_len": 22,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         },
         {
           "op": "text",
           "id": 66,
           "display": "[MASKED · 19 chars]",
           "masked": true,
-          "char_len": 19
+          "char_len": 19,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         },
         {
           "op": "text",
           "id": 61,
           "display": "[MASKED · 10 chars]",
           "masked": true,
-          "char_len": 10
+          "char_len": 10,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         },
         {
           "op": "tree_order",
@@ -1854,7 +2097,7 @@
       "skipped": 1
     },
     {
-      "seq": 22,
+      "seq": 32,
       "tUs": 2513000,
       "surface": 1,
       "epoch": 1,
@@ -1864,7 +2107,7 @@
       ]
     },
     {
-      "seq": 23,
+      "seq": 33,
       "tUs": 3200000,
       "surface": 1,
       "epoch": 1,
@@ -1874,7 +2117,7 @@
       "request": 2
     },
     {
-      "seq": 24,
+      "seq": 34,
       "tUs": 3200000,
       "surface": 1,
       "epoch": 1,
@@ -1886,20 +2129,34 @@
           "id": 64,
           "display": "Agent #2 · Done (returned first)",
           "masked": false,
-          "char_len": 32
+          "char_len": 32,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         },
         {
           "op": "text",
           "id": 66,
           "display": "[MASKED · 53 chars]",
           "masked": true,
-          "char_len": 53
+          "char_len": 53,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         }
       ],
       "skipped": 0
     },
     {
-      "seq": 25,
+      "seq": 35,
       "tUs": 3212000,
       "surface": 1,
       "epoch": 1,
@@ -1909,7 +2166,7 @@
       ]
     },
     {
-      "seq": 26,
+      "seq": 36,
       "tUs": 3212000,
       "surface": 1,
       "epoch": 1,
@@ -1919,7 +2176,7 @@
       "request": 2
     },
     {
-      "seq": 27,
+      "seq": 37,
       "tUs": 4300000,
       "surface": 1,
       "epoch": 1,
@@ -1929,7 +2186,7 @@
       "request": 1
     },
     {
-      "seq": 28,
+      "seq": 38,
       "tUs": 4300000,
       "surface": 1,
       "epoch": 1,
@@ -2033,14 +2290,28 @@
           "id": 54,
           "display": "Agent #1 · Done",
           "masked": false,
-          "char_len": 15
+          "char_len": 15,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         },
         {
           "op": "text",
           "id": 56,
           "display": "[MASKED · 66 chars]",
           "masked": true,
-          "char_len": 66
+          "char_len": 66,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         },
         {
           "op": "style",
@@ -2068,14 +2339,28 @@
           "id": 71,
           "display": "Agent #1 · Offscreen Reply",
           "masked": false,
-          "char_len": 26
+          "char_len": 26,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         },
         {
           "op": "text",
           "id": 73,
           "display": "[MASKED · 78 chars]",
           "masked": true,
-          "char_len": 78
+          "char_len": 78,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         },
         {
           "op": "tree_order",
@@ -2118,7 +2403,7 @@
       "skipped": 1
     },
     {
-      "seq": 29,
+      "seq": 39,
       "tUs": 4314000,
       "surface": 1,
       "epoch": 1,
@@ -2128,7 +2413,7 @@
       ]
     },
     {
-      "seq": 30,
+      "seq": 40,
       "tUs": 4314000,
       "surface": 1,
       "epoch": 1,
@@ -2138,7 +2423,40 @@
       "request": 1
     },
     {
-      "seq": 31,
+      "seq": 41,
+      "tUs": 4840000,
+      "surface": 1,
+      "epoch": 1,
+      "kind": "pointer",
+      "x": 260.0,
+      "y": 340.0,
+      "phase": "move",
+      "masked": false
+    },
+    {
+      "seq": 42,
+      "tUs": 4955000,
+      "surface": 1,
+      "epoch": 1,
+      "kind": "pointer",
+      "x": 308.0,
+      "y": 162.0,
+      "phase": "move",
+      "masked": false
+    },
+    {
+      "seq": 43,
+      "tUs": 5020000,
+      "surface": 1,
+      "epoch": 1,
+      "kind": "pointer",
+      "x": 324.0,
+      "y": 98.0,
+      "phase": "move",
+      "masked": false
+    },
+    {
+      "seq": 44,
       "tUs": 5100000,
       "surface": 1,
       "epoch": 1,
@@ -2149,7 +2467,7 @@
       "masked": false
     },
     {
-      "seq": 32,
+      "seq": 45,
       "tUs": 5100000,
       "surface": 1,
       "epoch": 1,
@@ -2159,7 +2477,7 @@
       "request": 1
     },
     {
-      "seq": 33,
+      "seq": 46,
       "tUs": 6000000,
       "surface": 1,
       "epoch": 1,
@@ -2174,7 +2492,7 @@
       ]
     },
     {
-      "seq": 34,
+      "seq": 47,
       "tUs": 6000000,
       "surface": 1,
       "epoch": 1,
@@ -2201,7 +2519,7 @@
       "skipped": 0
     },
     {
-      "seq": 35,
+      "seq": 48,
       "tUs": 6012000,
       "surface": 1,
       "epoch": 1,
@@ -2211,7 +2529,19 @@
       ]
     },
     {
-      "seq": 36,
+      "seq": 49,
+      "tUs": 6200000,
+      "surface": 1,
+      "epoch": 1,
+      "kind": "pointer",
+      "x": 208.0,
+      "y": 620.0,
+      "phase": "scroll",
+      "target": 30,
+      "masked": false
+    },
+    {
+      "seq": 50,
       "tUs": 6200000,
       "surface": 1,
       "epoch": 1,
@@ -2222,7 +2552,19 @@
       "final": false
     },
     {
-      "seq": 37,
+      "seq": 51,
+      "tUs": 6240000,
+      "surface": 1,
+      "epoch": 1,
+      "kind": "pointer",
+      "x": 208.0,
+      "y": 540.0,
+      "phase": "scroll",
+      "target": 30,
+      "masked": false
+    },
+    {
+      "seq": 52,
       "tUs": 6240000,
       "surface": 1,
       "epoch": 1,
@@ -2233,7 +2575,19 @@
       "final": false
     },
     {
-      "seq": 38,
+      "seq": 53,
+      "tUs": 6285000,
+      "surface": 1,
+      "epoch": 1,
+      "kind": "pointer",
+      "x": 208.0,
+      "y": 456.0,
+      "phase": "scroll",
+      "target": 30,
+      "masked": false
+    },
+    {
+      "seq": 54,
       "tUs": 6285000,
       "surface": 1,
       "epoch": 1,
@@ -2244,7 +2598,19 @@
       "final": false
     },
     {
-      "seq": 39,
+      "seq": 55,
+      "tUs": 6340000,
+      "surface": 1,
+      "epoch": 1,
+      "kind": "pointer",
+      "x": 208.0,
+      "y": 386.0,
+      "phase": "scroll",
+      "target": 30,
+      "masked": false
+    },
+    {
+      "seq": 56,
       "tUs": 6340000,
       "surface": 1,
       "epoch": 1,
@@ -2255,7 +2621,19 @@
       "final": false
     },
     {
-      "seq": 40,
+      "seq": 57,
+      "tUs": 6420000,
+      "surface": 1,
+      "epoch": 1,
+      "kind": "pointer",
+      "x": 208.0,
+      "y": 342.0,
+      "phase": "scroll",
+      "target": 30,
+      "masked": false
+    },
+    {
+      "seq": 58,
       "tUs": 6420000,
       "surface": 1,
       "epoch": 1,
@@ -2266,7 +2644,7 @@
       "final": true
     },
     {
-      "seq": 41,
+      "seq": 59,
       "tUs": 7400000,
       "surface": 1,
       "epoch": 1,
@@ -2324,7 +2702,7 @@
       "skipped": 0
     },
     {
-      "seq": 42,
+      "seq": 60,
       "tUs": 7411000,
       "surface": 1,
       "epoch": 1,
@@ -2334,7 +2712,7 @@
       ]
     },
     {
-      "seq": 43,
+      "seq": 61,
       "tUs": 8600000,
       "surface": 1,
       "epoch": 1,
@@ -2403,7 +2781,14 @@
           "id": 86,
           "display": "Pending Commit (Unapplied)",
           "masked": false,
-          "char_len": 26
+          "char_len": 26,
+          "style": {
+            "color": "#000000FF",
+            "fontSize": 14.0,
+            "fontWeight": 400,
+            "textAlign": "left",
+            "noWrap": false
+          }
         },
         {
           "op": "tree_order",
@@ -2446,7 +2831,7 @@
       "skipped": 1
     },
     {
-      "seq": 44,
+      "seq": 62,
       "tUs": 9800000,
       "surface": 1,
       "epoch": 1,
@@ -2455,7 +2840,7 @@
       "lost": 18
     },
     {
-      "seq": 45,
+      "seq": 63,
       "tUs": 10600000,
       "surface": 1,
       "epoch": 1,

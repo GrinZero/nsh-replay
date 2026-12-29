@@ -1,10 +1,17 @@
 import {
+  DEFAULT_IMPORT_LIMITS,
   ReplayEngine,
   buildDiagnosticSummary,
+  buildStandaloneReplayHtml,
+  buildTreeOutline,
+  computeInteractionOverlay,
   computeLayout,
   formatSec,
   lifecycleKey,
 } from "./engine.mjs";
+import { decodeAnyTraceArrayBuffer } from "./zstd.mjs";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 function el(tag, className = "", text = null) {
   const node = document.createElement(tag);
@@ -13,8 +20,23 @@ function el(tag, className = "", text = null) {
   return node;
 }
 
+function svgEl(tag, attrs = {}) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v != null) node.setAttribute(k, String(v));
+  }
+  return node;
+}
+
 function clear(node) {
   while (node.firstChild) node.removeChild(node.firstChild);
+}
+
+function formatBytes(n) {
+  if (n == null || !Number.isFinite(n)) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 function cssColorFromHex8(hex) {
@@ -29,23 +51,42 @@ function cssColorFromHex8(hex) {
   return hex;
 }
 
+function sanitizeFilename(raw) {
+  return String(raw || "session")
+    .replace(/[^a-zA-Z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64) || "session";
+}
+
 class ReplayApp {
   constructor() {
+    // Capture clean static app-shell markup BEFORE dynamic state is rendered so
+    // standalone .html export can package a pristine zero-network single-file player.
+    const shellNode = document.querySelector(".app-shell");
+    this.pristineShellHtml = shellNode ? shellNode.outerHTML : "";
+
     this.sessions = new Map();
     this.activeSessionKey = null;
     this.engine = null;
+    this.activeFormatMeta = null;
     this.currentIdx = 0;
     this.selectedNodeId = null;
     this.zoom = 0.72;
     this.showWireframe = false;
     this.showClipBoxes = false;
     this.showOffscreenGhosts = false;
+    this.showTrails = true;
+    this.activeInspectorTab = "inspector"; // "inspector" | "tree"
+    this.treeFilter = "all"; // "all" | "offscreen" | "masked" | "modal_scroll"
+    this.treeQuery = "";
+    this.collapsedNodes = new Set();
     this.skipInactive = true;
     this.speed = 1;
     this.playing = false;
     this.rafId = null;
     this.lastFrameTs = 0;
     this.playClockUs = 0;
+    this.lastExportedHtml = null;
 
     this.dom = {
       root: document.documentElement,
@@ -53,6 +94,7 @@ class ReplayApp {
       fileInput: document.getElementById("file-input"),
       btnImport: document.getElementById("btn-import"),
       btnClear: document.getElementById("btn-clear"),
+      btnExportHtml: document.getElementById("btn-export-html"),
       btnCopySummary: document.getElementById("btn-copy-summary"),
       btnTheme: document.getElementById("btn-theme"),
       metaStrip: document.getElementById("meta-strip"),
@@ -67,6 +109,10 @@ class ReplayApp {
       btnWireframe: document.getElementById("btn-wireframe"),
       btnClipBoxes: document.getElementById("btn-clip-boxes"),
       btnOffscreenGhosts: document.getElementById("btn-offscreen-ghosts"),
+      btnTrails: document.getElementById("btn-trails"),
+      tabInspector: document.getElementById("tab-inspector"),
+      tabTree: document.getElementById("tab-tree"),
+      treeCountBadge: document.getElementById("tree-count-badge"),
       inspectorScroll: document.getElementById("inspector-scroll"),
       btnPlay: document.getElementById("btn-play"),
       btnSpeed05: document.getElementById("btn-speed-05"),
@@ -86,8 +132,14 @@ class ReplayApp {
       toast: document.getElementById("toast-msg"),
     };
 
+    this._syncThemeButtonLabel();
     this._bindEvents();
     this._loadEmbeddedDemos();
+  }
+
+  _syncThemeButtonLabel() {
+    const cur = this.dom.root.getAttribute("data-theme") || "light";
+    this.dom.btnTheme.textContent = cur === "dark" ? "浅色模式" : "深色模式";
   }
 
   _showToast(message) {
@@ -96,7 +148,7 @@ class ReplayApp {
     clearTimeout(this._toastTimer);
     this._toastTimer = setTimeout(() => {
       this.dom.toast.classList.remove("is-visible");
-    }, 2200);
+    }, 2400);
   }
 
   _showError(message) {
@@ -113,7 +165,7 @@ class ReplayApp {
     this.dom.btnTheme.addEventListener("click", () => {
       const next = this.dom.root.getAttribute("data-theme") === "dark" ? "light" : "dark";
       this.dom.root.setAttribute("data-theme", next);
-      this.dom.btnTheme.textContent = next === "dark" ? "浅色模式" : "深色模式";
+      this._syncThemeButtonLabel();
     });
 
     this.dom.btnImport.addEventListener("click", () => this.dom.fileInput.click());
@@ -121,11 +173,23 @@ class ReplayApp {
       const file = e.target.files?.[0];
       if (!file) return;
       try {
-        const text = await file.text();
-        const parsed = JSON.parse(text);
+        const buf = await file.arrayBuffer();
+        const decoded = decodeAnyTraceArrayBuffer(buf, DEFAULT_IMPORT_LIMITS.maxFileBytes);
         const key = `local:${file.name}`;
-        this.loadTraceObject(key, file.name, parsed, file.size);
-        this._showToast(`已导入 ${file.name}`);
+        this.loadTraceObject(
+          key,
+          file.name,
+          decoded.trace,
+          decoded.formatMeta.uncompressedBytes,
+          decoded.formatMeta
+        );
+        if (decoded.formatMeta.format === "nshrec.zst") {
+          this._showToast(
+            `已离线解压 ${file.name} (${formatBytes(decoded.formatMeta.compressedBytes)} → ${formatBytes(decoded.formatMeta.uncompressedBytes)}, ${decoded.formatMeta.ratio.toFixed(1)}×, ${decoded.formatMeta.decodeMs.toFixed(1)}ms)`
+          );
+        } else {
+          this._showToast(`已导入 ${file.name}`);
+        }
       } catch (err) {
         this._showError(`导入被拒绝：${err?.message || String(err)}`);
       } finally {
@@ -144,10 +208,15 @@ class ReplayApp {
       this.stopPlayback();
       this.engine = null;
       this.activeSessionKey = null;
+      this.activeFormatMeta = null;
       this.selectedNodeId = null;
       this._showError("");
       this._renderAll();
       this._showToast("已清空当前会话视图");
+    });
+
+    this.dom.btnExportHtml.addEventListener("click", () => {
+      this.exportStandaloneHtml();
     });
 
     this.dom.btnCopySummary.addEventListener("click", async () => {
@@ -192,6 +261,14 @@ class ReplayApp {
       this.dom.btnOffscreenGhosts.classList.toggle("btn-active", this.showOffscreenGhosts);
       this._renderCanvas();
     });
+    this.dom.btnTrails.addEventListener("click", () => {
+      this.showTrails = !this.showTrails;
+      this.dom.btnTrails.classList.toggle("btn-active", this.showTrails);
+      this._renderCanvas();
+    });
+
+    this.dom.tabInspector.addEventListener("click", () => this.setInspectorTab("inspector"));
+    this.dom.tabTree.addEventListener("click", () => this.setInspectorTab("tree"));
 
     this.dom.btnPlay.addEventListener("click", () => {
       if (!this.engine) return;
@@ -252,12 +329,104 @@ class ReplayApp {
     });
   }
 
+  setInspectorTab(tab) {
+    this.activeInspectorTab = tab === "tree" ? "tree" : "inspector";
+    const isTree = this.activeInspectorTab === "tree";
+    this.dom.tabInspector.classList.toggle("is-active", !isTree);
+    this.dom.tabInspector.setAttribute("aria-selected", String(!isTree));
+    this.dom.tabTree.classList.toggle("is-active", isTree);
+    this.dom.tabTree.setAttribute("aria-selected", String(isTree));
+    this.dom.inspectorScroll.classList.toggle("is-tree-mode", isTree);
+    this._renderInspector();
+    if (isTree && this.selectedNodeId != null) {
+      this._scrollTreeRowIntoView(this.selectedNodeId);
+    }
+  }
+
+  selectNode(nodeId, { fromCanvas = false, switchToInspector = false } = {}) {
+    this.selectedNodeId = nodeId;
+    if (this.engine && nodeId != null) {
+      // Auto-expand all ancestors in tree so the selected row is always reachable
+      const snap = this.engine.stateAtIndex(this.currentIdx);
+      let cur = snap.mirror.nodes.get(nodeId);
+      let hops = 0;
+      while (cur && cur.parent != null && hops < 128) {
+        this.collapsedNodes.delete(cur.parent);
+        cur = snap.mirror.nodes.get(cur.parent);
+        hops += 1;
+      }
+    }
+    if (switchToInspector && this.activeInspectorTab !== "inspector") {
+      this.setInspectorTab("inspector");
+      this._renderCanvas();
+      return;
+    }
+    this._renderCanvas();
+    this._renderInspector();
+    if (fromCanvas && this.activeInspectorTab === "tree" && nodeId != null) {
+      this._scrollTreeRowIntoView(nodeId);
+    }
+  }
+
+  _scrollTreeRowIntoView(nodeId) {
+    const row = this.dom.inspectorScroll.querySelector(`.tree-row[data-tree-node-id="${nodeId}"]`);
+    if (row && typeof row.scrollIntoView === "function") {
+      row.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  exportStandaloneHtml() {
+    if (!this.engine) {
+      this._showToast("请先加载会话后再导出");
+      return null;
+    }
+    const entry = this.sessions.get(this.activeSessionKey);
+    const styleEl = document.getElementById("nsh-replay-style") || document.querySelector("style");
+    const runtimeEl = document.getElementById("nsh-replay-runtime");
+    if (!styleEl || !runtimeEl || !this.pristineShellHtml) {
+      this._showError("无法导出独立回放包：缺少内联模板资源");
+      return null;
+    }
+    try {
+      const html = buildStandaloneReplayHtml({
+        sessionLabel: entry?.label || this.engine.trace.title,
+        trace: this.engine.trace,
+        formatMeta: this.activeFormatMeta,
+        cssText: styleEl.textContent,
+        shellHtml: this.pristineShellHtml,
+        runtimeJs: runtimeEl.textContent,
+        theme: this.dom.root.getAttribute("data-theme") || "light",
+      });
+      this.lastExportedHtml = html;
+      const base = sanitizeFilename(this.engine.trace.sessionId || "nsh-replay");
+      const filename = `${base}.replay.html`;
+      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      this._showToast(`已导出独立离线回放包 ${filename} (${formatBytes(blob.size)})`);
+      return { filename, size: blob.size, html };
+    } catch (err) {
+      this._showError(`导出独立回放包失败：${err?.message || String(err)}`);
+      return null;
+    }
+  }
+
   _loadEmbeddedDemos() {
     const embedded = window.__NSH_REPLAY_DEMOS__ || [];
     for (const item of embedded) {
       try {
         const engine = new ReplayEngine(item.trace);
-        this.sessions.set(item.key, { label: item.label, engine });
+        this.sessions.set(item.key, {
+          label: item.label,
+          engine,
+          formatMeta: item.formatMeta || null,
+        });
       } catch (err) {
         this._showError(`内置样例解析失败: ${err?.message || String(err)}`);
       }
@@ -270,10 +439,10 @@ class ReplayApp {
     }
   }
 
-  loadTraceObject(key, label, trace, byteLength = null) {
+  loadTraceObject(key, label, trace, byteLength = null, formatMeta = null) {
     this._showError("");
     const engine = new ReplayEngine(trace, byteLength);
-    this.sessions.set(key, { label, engine });
+    this.sessions.set(key, { label, engine, formatMeta });
     this._refreshSessionSelect();
     this._activateSession(key);
   }
@@ -295,6 +464,8 @@ class ReplayApp {
     if (!entry) return;
     this.activeSessionKey = key;
     this.engine = entry.engine;
+    this.activeFormatMeta = entry.formatMeta || null;
+    this.collapsedNodes.clear();
     this.dom.sessionSelect.value = key;
     this.currentIdx = Math.max(0, this.engine.defaultStartIndex());
     this.playClockUs = this.engine.events[this.currentIdx]?.tUs ?? this.engine.startUs;
@@ -303,7 +474,9 @@ class ReplayApp {
     const snap = this.engine.stateAtIndex(this.currentIdx);
     const layout = computeLayout(snap);
     const offscreen = layout.items.find(
-      (it) => it.id !== 1 && (it.visibility === "clipped_by_ancestor" || it.visibility === "occluded_by_keyboard")
+      (it) =>
+        it.id !== 1 &&
+        (it.visibility === "clipped_by_ancestor" || it.visibility === "occluded_by_keyboard")
     );
     this.selectedNodeId = offscreen ? offscreen.id : (layout.items[1]?.id ?? null);
 
@@ -381,6 +554,7 @@ class ReplayApp {
         this.currentIdx = nextIdx;
         this._renderAll();
       } else {
+        if (this.showTrails) this._renderCanvas();
         this._updatePlayhead();
       }
 
@@ -417,22 +591,263 @@ class ReplayApp {
       return;
     }
     const t = this.engine.trace;
-    this.dom.metaStrip.appendChild(el("span", "pill", t.appVersion));
-    this.dom.metaStrip.appendChild(el("span", "pill", t.platform));
+    const appPill = el("span", "pill pill-truncate", t.appVersion);
+    appPill.title = `${t.appVersion} · ${t.platform}`;
+    this.dom.metaStrip.appendChild(appPill);
+    const platShort = t.platform.split("(")[0].trim() || t.platform;
+    const platPill = el("span", "pill pill-truncate", platShort);
+    platPill.title = t.platform;
+    this.dom.metaStrip.appendChild(platPill);
     this.dom.metaStrip.appendChild(
       el("span", "pill pill-mono", formatSec(this.engine.endUs, this.engine.startUs))
     );
-    this.dom.metaStrip.appendChild(el("span", "pill pill-mono", `v${t.version}`));
+
+    const fm = this.activeFormatMeta;
+    if (fm && fm.format === "nshrec.zst") {
+      const zstPill = el(
+        "span",
+        "pill pill-mono pill-purple",
+        `.nshrec.zst · ${formatBytes(fm.compressedBytes)} (${fm.ratio.toFixed(1)}× / -${fm.savingsPct.toFixed(0)}%)`
+      );
+      zstPill.id = "meta-format-pill";
+      zstPill.title = `NSHR Zstd 容器 · 原始 ${formatBytes(fm.uncompressedBytes)} · CRC32 ${fm.crc32Hex || "-"} · 解压 ${(fm.decodeMs ?? 0).toFixed(2)} ms`;
+      this.dom.metaStrip.appendChild(zstPill);
+    } else if (fm && fm.compressedBytes != null && fm.ratio > 1.05) {
+      const zstPill = el(
+        "span",
+        "pill pill-mono",
+        `Zstd ${formatBytes(fm.compressedBytes)} (${fm.ratio.toFixed(1)}×)`
+      );
+      zstPill.id = "meta-format-pill";
+      zstPill.title = `对应 .nshrec.zst 压缩体积 ${formatBytes(fm.compressedBytes)}（相对 Pretty JSON ${formatBytes(fm.uncompressedBytes)} 压缩 ${fm.ratio.toFixed(1)}×）`;
+      this.dom.metaStrip.appendChild(zstPill);
+    } else {
+      const verPill = el(
+        "span",
+        "pill pill-mono",
+        fm?.uncompressedBytes ? `.nshrec.json · ${formatBytes(fm.uncompressedBytes)}` : `v${t.version}`
+      );
+      verPill.id = "meta-format-pill";
+      this.dom.metaStrip.appendChild(verPill);
+    }
 
     const status = t.integrity.status;
     const integrityPill = el(
       "span",
       `pill ${status === "complete" ? "pill-green" : "pill-amber"}`,
-      status === "complete"
-        ? "完整会话"
-        : `含证据缺口 (${t.integrity.gapCount})`
+      status === "complete" ? "完整会话" : `含证据缺口 (${t.integrity.gapCount})`
     );
     this.dom.metaStrip.appendChild(integrityPill);
+  }
+
+  _renderInteractionOverlay(screen, vp, layout) {
+    const overlay = computeInteractionOverlay(
+      this.engine,
+      this.currentIdx,
+      this.playClockUs,
+      layout
+    );
+    if (
+      !overlay.cursor &&
+      overlay.trailSegments.length === 0 &&
+      overlay.scrollTrails.length === 0 &&
+      overlay.ripples.length === 0
+    ) {
+      return;
+    }
+
+    const svg = svgEl("svg", {
+      class: "trail-svg",
+      viewBox: `0 0 ${vp.w} ${vp.h}`,
+      width: vp.w,
+      height: vp.h,
+    });
+
+    const defs = svgEl("defs");
+    // Drop shadow filter for crisp virtual cursor in both light & dark canvas modes
+    const filter = svgEl("filter", { id: "nsh-cursor-shadow", x: "-40%", y: "-40%", width: "180%", height: "180%" });
+    filter.appendChild(
+      svgEl("feDropShadow", { dx: "0", dy: "1.5", stdDeviation: "2", "flood-color": "#020617", "flood-opacity": "0.45" })
+    );
+    defs.appendChild(filter);
+    svg.appendChild(defs);
+
+    // 1. Pointer fading trail segments
+    overlay.trailSegments.forEach((seg, segIdx) => {
+      for (let i = 1; i < seg.length; i += 1) {
+        const a = seg[i - 1];
+        const b = seg[i];
+        const progress = i / (seg.length - 1);
+        const opacity = Math.max(0.14, Math.min(0.92, b.alpha * (0.28 + 0.72 * progress)));
+        const width = 1.6 + 2.8 * progress;
+        const isScroll = b.phase === "scroll";
+        svg.appendChild(
+          svgEl("line", {
+            x1: a.x.toFixed(1),
+            y1: a.y.toFixed(1),
+            x2: b.x.toFixed(1),
+            y2: b.y.toFixed(1),
+            stroke: isScroll ? "#818cf8" : "#38bdf8",
+            "stroke-width": width.toFixed(2),
+            "stroke-linecap": "round",
+            "stroke-opacity": opacity.toFixed(2),
+            "data-trail-seg": segIdx,
+          })
+        );
+      }
+      // Subtle sample beads along the trail
+      for (let i = 0; i < seg.length; i += 1) {
+        const pt = seg[i];
+        const progress = seg.length > 1 ? i / (seg.length - 1) : 1;
+        svg.appendChild(
+          svgEl("circle", {
+            cx: pt.x.toFixed(1),
+            cy: pt.y.toFixed(1),
+            r: (1.5 + 1.5 * progress).toFixed(1),
+            fill: pt.phase === "scroll" ? "#a5b4fc" : "#7dd3fc",
+            "fill-opacity": Math.max(0.15, pt.alpha * 0.65).toFixed(2),
+          })
+        );
+      }
+    });
+
+    // 2. Scroll direction fading swipe trail + directional chevron + badge
+    overlay.scrollTrails.forEach((st, idx) => {
+      const gradId = `nsh-scroll-grad-${idx}`;
+      const grad = svgEl("linearGradient", {
+        id: gradId,
+        gradientUnits: "userSpaceOnUse",
+        x1: st.x1.toFixed(1),
+        y1: st.y1.toFixed(1),
+        x2: st.x2.toFixed(1),
+        y2: st.y2.toFixed(1),
+      });
+      grad.appendChild(svgEl("stop", { offset: "0%", "stop-color": "#6366f1", "stop-opacity": "0.06" }));
+      grad.appendChild(svgEl("stop", { offset: "65%", "stop-color": "#818cf8", "stop-opacity": (0.72 * st.alpha).toFixed(2) }));
+      grad.appendChild(svgEl("stop", { offset: "100%", "stop-color": "#38bdf8", "stop-opacity": (0.95 * st.alpha).toFixed(2) }));
+      defs.appendChild(grad);
+
+      // Soft outer glow stroke
+      svg.appendChild(
+        svgEl("line", {
+          x1: st.x1.toFixed(1),
+          y1: st.y1.toFixed(1),
+          x2: st.x2.toFixed(1),
+          y2: st.y2.toFixed(1),
+          stroke: `url(#${gradId})`,
+          "stroke-width": "10",
+          "stroke-linecap": "round",
+          "stroke-opacity": (0.28 * st.alpha).toFixed(2),
+        })
+      );
+      // Core crisp swipe line
+      svg.appendChild(
+        svgEl("line", {
+          x1: st.x1.toFixed(1),
+          y1: st.y1.toFixed(1),
+          x2: st.x2.toFixed(1),
+          y2: st.y2.toFixed(1),
+          stroke: `url(#${gradId})`,
+          "stroke-width": "3.5",
+          "stroke-linecap": "round",
+          "data-scroll-trail": st.nodeId,
+        })
+      );
+      // Arrowhead chevron at gesture head
+      const dir = st.y2 < st.y1 ? -1 : 1;
+      const tipX = st.x2;
+      const tipY = st.y2;
+      svg.appendChild(
+        svgEl("polyline", {
+          points: `${(tipX - 6).toFixed(1)},${(tipY - dir * 7).toFixed(1)} ${tipX.toFixed(1)},${tipY.toFixed(1)} ${(tipX + 6).toFixed(1)},${(tipY - dir * 7).toFixed(1)}`,
+          fill: "none",
+          stroke: "#38bdf8",
+          "stroke-width": "2.4",
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+          "stroke-opacity": (0.95 * st.alpha).toFixed(2),
+        })
+      );
+
+      const badge = el(
+        "div",
+        "scroll-trail-badge",
+        `scroll ${st.direction === "down" ? "↓" : "↑"} ${st.fromY}→${st.toY} pt`
+      );
+      badge.style.left = `${Math.max(76, Math.min(vp.w - 76, st.x2))}px`;
+      badge.style.top = `${Math.max(24, Math.min(vp.h - 24, (st.y1 + st.y2) * 0.5))}px`;
+      badge.style.opacity = String(Math.max(0.45, st.alpha).toFixed(2));
+      screen.appendChild(badge);
+    });
+
+    // 3. Expanding concentric tap ripples
+    for (const r of overlay.ripples) {
+      const baseR = r.masked ? 16 : 11;
+      const outerR = baseR + 20 * r.progress;
+      const innerR = Math.max(4, baseR * 0.45 + 9 * r.progress);
+      const alpha = Math.max(0.18, 1 - r.progress * 0.78);
+      const stroke = r.masked ? "#a78bfa" : "#38bdf8";
+      svg.appendChild(
+        svgEl("circle", {
+          cx: r.x.toFixed(1),
+          cy: r.y.toFixed(1),
+          r: outerR.toFixed(1),
+          fill: r.masked ? "rgba(167, 139, 250, 0.14)" : "rgba(56, 189, 248, 0.16)",
+          stroke,
+          "stroke-width": r.masked ? "2" : "2.2",
+          "stroke-dasharray": r.masked ? "4 3" : null,
+          "stroke-opacity": alpha.toFixed(2),
+          "data-tap-ripple": r.seq,
+        })
+      );
+      svg.appendChild(
+        svgEl("circle", {
+          cx: r.x.toFixed(1),
+          cy: r.y.toFixed(1),
+          r: innerR.toFixed(1),
+          fill: "none",
+          stroke,
+          "stroke-width": "1.6",
+          "stroke-opacity": Math.min(1, alpha + 0.15).toFixed(2),
+        })
+      );
+    }
+
+    // 4. Smooth virtual cursor pointer
+    if (overlay.cursor) {
+      const c = overlay.cursor;
+      const g = svgEl("g", {
+        transform: `translate(${c.x.toFixed(1)}, ${c.y.toFixed(1)})`,
+        opacity: c.active ? "0.98" : "0.62",
+        filter: "url(#nsh-cursor-shadow)",
+        "data-virtual-cursor": "true",
+      });
+      // Subtle focus ring under pointer tip
+      g.appendChild(
+        svgEl("circle", {
+          cx: "0",
+          cy: "0",
+          r: c.masked ? "10" : "6.5",
+          fill: c.masked ? "rgba(167, 139, 250, 0.25)" : "rgba(56, 189, 248, 0.28)",
+          stroke: c.masked ? "#a78bfa" : "#38bdf8",
+          "stroke-width": "1.4",
+          "stroke-dasharray": c.masked ? "3 2" : null,
+        })
+      );
+      // Classic crisp macOS/rrweb vector pointer arrow
+      g.appendChild(
+        svgEl("path", {
+          d: "M0,0 L0,16.5 L4.1,12.8 L7.1,19.2 L9.6,18.0 L6.6,11.6 L12.0,11.6 Z",
+          fill: "#ffffff",
+          stroke: "#0f172a",
+          "stroke-width": "1.45",
+          "stroke-linejoin": "round",
+        })
+      );
+      svg.appendChild(g);
+    }
+
+    screen.appendChild(svg);
   }
 
   _renderCanvas() {
@@ -440,7 +855,11 @@ class ReplayApp {
     this.dom.offscreenCallout.style.display = "none";
 
     if (!this.engine) {
-      const empty = el("div", "empty-state", "请选择内置 Demo 或导入本地脱敏 .nshrec.json 文件。");
+      const empty = el(
+        "div",
+        "empty-state",
+        "请选择内置 Demo 或导入本地脱敏 .nshrec.json / .nshrec.zst 文件。"
+      );
       this.dom.deviceWrap.appendChild(empty);
       this.dom.stageEvidencePill.textContent = "未加载";
       return;
@@ -541,17 +960,15 @@ class ReplayApp {
       if (n.placeholder) {
         const ph = el("div", "node-placeholder-badge");
         ph.appendChild(el("strong", "", `[${n.placeholder.control}]`));
-        ph.appendChild(el("span", "", n.privacy === "mask_subtree" ? "MaskSubtree · 内部已剥离" : "已脱敏占位"));
+        ph.appendChild(
+          el("span", "", n.privacy === "mask_subtree" ? "MaskSubtree · 内部已剥离" : "已脱敏占位")
+        );
         box.appendChild(ph);
       } else if (n.kind === "input") {
         const inp = el("div", "node-input-pill");
         const st = n.inputState || { len: 0, composing: false, secure: false };
         inp.appendChild(
-          el(
-            "span",
-            "",
-            st.len > 0 ? `[INPUT · ${st.len} chars]` : "[INPUT · empty]"
-          )
+          el("span", "", st.len > 0 ? `[INPUT · ${st.len} chars]` : "[INPUT · empty]")
         );
         if (st.composing) {
           inp.appendChild(el("span", "pill pill-amber", "IME"));
@@ -580,9 +997,8 @@ class ReplayApp {
             if (ts.textAlign === "center") txt.style.justifyContent = "center";
             else if (ts.textAlign === "right") txt.style.justifyContent = "flex-end";
           }
-          // CoreText single-line tight frames (height <= ~1.65x lineHeight) should never wrap
-          // due to sub-pixel font metric differences between CoreText and Chromium.
-          const isTightSingleLine = !n.textMasked && item.rect[3] <= lh * 1.65 && !n.text.includes("\n");
+          const isTightSingleLine =
+            !n.textMasked && item.rect[3] <= lh * 1.65 && !n.text.includes("\n");
           if (ts.noWrap || isTightSingleLine) {
             txt.style.whiteSpace = "nowrap";
             txt.style.overflow = "visible";
@@ -595,9 +1011,7 @@ class ReplayApp {
 
       box.addEventListener("click", (e) => {
         e.stopPropagation();
-        this.selectedNodeId = n.id;
-        this._renderCanvas();
-        this._renderInspector();
+        this.selectNode(n.id, { fromCanvas: true });
       });
 
       screen.appendChild(box);
@@ -640,9 +1054,7 @@ class ReplayApp {
         ghost.appendChild(el("span", "pill pill-amber", "被裁剪 / 键盘下"));
         ghost.addEventListener("click", (e) => {
           e.stopPropagation();
-          this.selectedNodeId = item.id;
-          this._renderCanvas();
-          this._renderInspector();
+          this.selectNode(item.id, { fromCanvas: true });
         });
         screen.appendChild(ghost);
       }
@@ -665,8 +1077,11 @@ class ReplayApp {
       }
     }
 
-    // Active Tap Ripple
-    if (snap.activeTap && !snap.mirror.corrupted) {
+    // Smooth virtual cursor, click ripples, and swipe/scroll fading trail overlay
+    if (this.showTrails && !snap.mirror.corrupted) {
+      this._renderInteractionOverlay(screen, vp, layout);
+    } else if (snap.activeTap && !snap.mirror.corrupted) {
+      // Minimal fallback ripple when trails are toggled off
       const ripple = el("div", `tap-ripple${snap.activeTap.masked ? " is-masked" : ""}`);
       ripple.style.left = `${snap.activeTap.x}px`;
       ripple.style.top = `${snap.activeTap.y}px`;
@@ -724,9 +1139,7 @@ class ReplayApp {
       focusBtn.addEventListener("click", () => {
         this.showOffscreenGhosts = true;
         this.dom.btnOffscreenGhosts.classList.add("btn-active");
-        this.selectedNodeId = target.id;
-        this._renderCanvas();
-        this._renderInspector();
+        this.selectNode(target.id, { fromCanvas: true });
       });
       this.dom.offscreenCallout.appendChild(focusBtn);
       this.dom.offscreenCallout.style.display = "flex";
@@ -736,13 +1149,184 @@ class ReplayApp {
   _renderInspector() {
     clear(this.dom.inspectorScroll);
     if (!this.engine) {
+      this.dom.treeCountBadge.textContent = "0";
       this.dom.inspectorScroll.appendChild(el("div", "empty-state", "暂无检查数据"));
       return;
     }
 
     const snap = this.engine.stateAtIndex(this.currentIdx);
     const layout = computeLayout(snap);
+    this.dom.treeCountBadge.textContent = String(layout.items.length);
 
+    if (this.activeInspectorTab === "tree") {
+      this._renderTreeOutlineTab(snap, layout);
+      return;
+    }
+
+    this._renderPropertyInspectorTab(snap, layout);
+  }
+
+  _renderTreeOutlineTab(snap, layout) {
+    const outline = buildTreeOutline(snap, layout, {
+      filter: this.treeFilter,
+      query: this.treeQuery,
+    });
+
+    // 1. Quick filter capsules + search input
+    const controls = el("div", "tree-controls");
+    const filterBar = el("div", "tree-filter-bar");
+    const filters = [
+      { key: "all", label: "全部", count: outline.counts.all },
+      { key: "offscreen", label: "视口外", count: outline.counts.offscreen },
+      { key: "masked", label: "敏感遮罩", count: outline.counts.masked },
+      { key: "modal_scroll", label: "模态与滚动", count: outline.counts.modal_scroll },
+    ];
+    for (const f of filters) {
+      const btn = el(
+        "button",
+        `filter-pill${this.treeFilter === f.key ? " is-active" : ""}`
+      );
+      btn.type = "button";
+      btn.dataset.treeFilter = f.key;
+      btn.appendChild(el("span", "", f.label));
+      btn.appendChild(el("span", "filter-pill-count", String(f.count)));
+      btn.addEventListener("click", () => {
+        this.treeFilter = f.key;
+        this._renderInspector();
+      });
+      filterBar.appendChild(btn);
+    }
+    controls.appendChild(filterBar);
+
+    const searchWrap = el("div", "tree-search-wrap");
+    const input = document.createElement("input");
+    input.id = "tree-search-input";
+    input.type = "search";
+    input.className = "tree-search-input";
+    input.placeholder = "筛选 #id / 节点类型 / 状态...";
+    input.value = this.treeQuery;
+    input.addEventListener("input", () => {
+      const pos = input.selectionStart;
+      this.treeQuery = input.value;
+      this._renderInspector();
+      const restored = document.getElementById("tree-search-input");
+      if (restored) {
+        restored.focus();
+        if (pos != null) restored.setSelectionRange(pos, pos);
+      }
+    });
+    searchWrap.appendChild(input);
+    controls.appendChild(searchWrap);
+    this.dom.inspectorScroll.appendChild(controls);
+
+    // 2. Collapsible DFS node list
+    const list = el("div", "tree-list");
+    list.id = "tree-outline-list";
+    const filteringActive = this.treeFilter !== "all" || this.treeQuery.trim().length > 0;
+
+    if (outline.rows.length === 0) {
+      list.appendChild(el("div", "empty-state", "当前筛选条件下无匹配节点"));
+    } else {
+      // Determine visibility under manual collapse state (ignored while searching/filtering)
+      const hiddenByCollapse = new Set();
+      for (const row of outline.rows) {
+        if (!filteringActive && row.parentId != null) {
+          if (this.collapsedNodes.has(row.parentId) || hiddenByCollapse.has(row.parentId)) {
+            hiddenByCollapse.add(row.id);
+            continue;
+          }
+        }
+        const rowEl = el(
+          "div",
+          `tree-row${this.selectedNodeId === row.id ? " is-selected" : ""}${row.contextOnly ? " is-context-only" : ""}`
+        );
+        rowEl.dataset.treeNodeId = String(row.id);
+        rowEl.style.paddingLeft = `${4 + row.depth * 14}px`;
+
+        const isCollapsed = !filteringActive && this.collapsedNodes.has(row.id);
+        const caret = el(
+          "span",
+          `tree-caret${row.hasChildren ? " is-toggle" : ""}`,
+          row.hasChildren ? (isCollapsed ? "▸" : "▾") : "·"
+        );
+        if (row.hasChildren) {
+          caret.title = isCollapsed ? "展开子树" : "折叠子树";
+          caret.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (this.collapsedNodes.has(row.id)) this.collapsedNodes.delete(row.id);
+            else this.collapsedNodes.add(row.id);
+            this._renderInspector();
+          });
+        }
+        rowEl.appendChild(caret);
+        rowEl.appendChild(el("span", "tree-node-id", `#${row.id}`));
+        rowEl.appendChild(el("span", "tree-node-kind", row.kind));
+
+        if (row.badges.length > 0) {
+          const bWrap = el("span", "tree-badges");
+          for (const b of row.badges.slice(0, 2)) {
+            bWrap.appendChild(el("span", `tree-badge tone-${b.tone}`, b.label));
+          }
+          rowEl.appendChild(bWrap);
+        }
+
+        rowEl.appendChild(
+          el("span", "tree-node-size", `${Math.round(row.rect[2])}×${Math.round(row.rect[3])}`)
+        );
+
+        rowEl.addEventListener("click", () => {
+          // If offscreen node clicked in tree, make offscreen ghost outline visible so highlight is seen
+          if (row.isOffscreen && !this.showOffscreenGhosts) {
+            this.showOffscreenGhosts = true;
+            this.dom.btnOffscreenGhosts.classList.add("btn-active");
+          }
+          this.selectNode(row.id, { fromCanvas: false });
+        });
+        rowEl.addEventListener("dblclick", () => {
+          this.selectNode(row.id, { switchToInspector: true });
+        });
+
+        list.appendChild(rowEl);
+      }
+    }
+    this.dom.inspectorScroll.appendChild(list);
+
+    // 3. Pinned compact selected-node summary bar with quick jump to full Property Inspector
+    const selectedEntry =
+      this.selectedNodeId != null ? layout.byId.get(this.selectedNodeId) : null;
+    if (selectedEntry) {
+      const n = selectedEntry.node;
+      const bar = el("div", "tree-selected-bar");
+      bar.id = "tree-selected-bar";
+      const head = el("div", "tree-selected-head");
+      head.appendChild(el("strong", "", `已选 #${n.id} · ${n.kind} (gen ${n.gen})`));
+      const detailBtn = el("button", "btn btn-ghost", "属性详情 →");
+      detailBtn.id = "btn-tree-open-detail";
+      detailBtn.style.height = "24px";
+      detailBtn.style.padding = "0 7px";
+      detailBtn.addEventListener("click", () => this.setInspectorTab("inspector"));
+      head.appendChild(detailBtn);
+      bar.appendChild(head);
+
+      const visMap = {
+        visible: "可视",
+        clipped_by_ancestor: "父裁剪外",
+        occluded_by_keyboard: "键盘遮挡",
+        outside_viewport: "视口外",
+        hidden: "隐藏",
+      };
+      bar.appendChild(
+        el(
+          "div",
+          "tree-selected-meta",
+          `(${Math.round(selectedEntry.rect[0])}, ${Math.round(selectedEntry.rect[1])}) ${Math.round(selectedEntry.rect[2])}×${Math.round(selectedEntry.rect[3])} pt · ${visMap[selectedEntry.visibility] || selectedEntry.visibility} · ${n.privacy}`
+        )
+      );
+      this.dom.inspectorScroll.appendChild(bar);
+    }
+  }
+
+  _renderPropertyInspectorTab(snap, layout) {
     // 1. Three-State Evidence Section (always visible!)
     const evSection = el("div");
     evSection.appendChild(el("h3", "section-title", "三态证据状态"));
@@ -798,7 +1382,7 @@ class ReplayApp {
       this.selectedNodeId != null ? layout.byId.get(this.selectedNodeId) : null;
 
     if (!selectedEntry) {
-      nodeSection.appendChild(el("div", "pill", "点击左侧画布中任意节点查看详情与历史"));
+      nodeSection.appendChild(el("div", "pill", "点击左侧画布或节点树中任意节点查看详情"));
     } else {
       const n = selectedEntry.node;
       const lkey = lifecycleKey(snap.surface, snap.epoch, n.id, n.createdSeq);
@@ -856,11 +1440,7 @@ class ReplayApp {
       }
       for (const cn of chain) {
         const b = el("button", "crumb-btn", `#${cn.id} ${cn.kind}`);
-        b.addEventListener("click", () => {
-          this.selectedNodeId = cn.id;
-          this._renderCanvas();
-          this._renderInspector();
-        });
+        b.addEventListener("click", () => this.selectNode(cn.id));
         crumbs.appendChild(b);
       }
       nodeSection.appendChild(crumbs);
@@ -919,10 +1499,7 @@ class ReplayApp {
       }
     });
     for (const m of allMarks) {
-      const btn = el(
-        "button",
-        `mark-item${m.idx === this.currentIdx ? " is-current" : ""}`
-      );
+      const btn = el("button", `mark-item${m.idx === this.currentIdx ? " is-current" : ""}`);
       const left = el("span", "ctrl-group");
       if (m.code === "bookmark") {
         left.appendChild(el("span", "pill pill-red", "问题标记"));
@@ -972,19 +1549,26 @@ class ReplayApp {
 
     this.engine.events.forEach((ev, idx) => {
       const left = pct(ev.tUs);
-      if (ev.kind === "tap" || ev.kind === "scroll" || ev.kind === "viewport") {
+      if (
+        ev.kind === "tap" ||
+        ev.kind === "pointer" ||
+        ev.kind === "scroll" ||
+        ev.kind === "viewport"
+      ) {
         const dot = el(
           "div",
           `track-dot ${
             ev.kind === "tap"
               ? "is-tap"
-              : ev.kind === "scroll"
-                ? "is-scroll"
-                : "is-viewport"
+              : ev.kind === "pointer"
+                ? "is-pointer"
+                : ev.kind === "scroll"
+                  ? "is-scroll"
+                  : "is-viewport"
           }`
         );
         dot.style.left = left;
-        dot.title = `${ev.kind} · ${formatSec(ev.tUs, this.engine.startUs)}`;
+        dot.title = `${ev.kind}${ev.phase ? `.${ev.phase}` : ""} · ${formatSec(ev.tUs, this.engine.startUs)}`;
         dot.addEventListener("click", () => this.seekToIndex(idx));
         this.dom.trackInteraction.appendChild(dot);
       } else if (ev.kind === "commit" || ev.kind === "checkpoint") {

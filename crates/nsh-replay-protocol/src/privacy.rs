@@ -207,3 +207,26 @@ pub fn redact_tap_coords(
         (x, y, target, false)
     }
 }
+
+/// Redacts pointer trail coordinates under the `MaskSubtree` privacy boundary.
+/// - For fine continuous samples (`is_continuous == true`, i.e. `Move` / `Scroll`), returns `None`
+///   inside any `MaskSubtree` so zero fine trajectory coordinates ever leave the caller thread.
+/// - For discrete press/release (`Down` / `Up`), snaps to the outer container center with `masked = true`.
+pub fn redact_pointer_coords(
+    x: f32,
+    y: f32,
+    target: Option<u32>,
+    is_continuous: bool,
+    mask_subtree_root: Option<(u32, [f32; 4])>,
+) -> Option<(f32, f32, Option<u32>, bool)> {
+    if let Some((root_id, screen_box)) = mask_subtree_root {
+        if is_continuous {
+            return None;
+        }
+        let cx = (screen_box[0] + screen_box[2] * 0.5).round();
+        let cy = (screen_box[1] + screen_box[3] * 0.5).round();
+        Some((cx, cy, Some(root_id), true))
+    } else {
+        Some((x, y, target, false))
+    }
+}

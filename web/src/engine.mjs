@@ -197,7 +197,7 @@ export function validateTrace(trace, byteLength = null, limits = DEFAULT_IMPORT_
       }
       const depth = validateTreeStructure(parents, limits.maxTreeDepth, ev.seq);
       if (depth > maxDepthSeen) maxDepthSeen = depth;
-    } else if (ev.kind === "tap") {
+    } else if (ev.kind === "tap" || ev.kind === "pointer") {
       checkCoord(ev.x, limits.maxCoordAbs, ev.seq);
       checkCoord(ev.y, limits.maxCoordAbs, ev.seq);
     } else if (ev.kind === "scroll") {
@@ -1107,4 +1107,429 @@ function findMostRelevantNodeId(layout) {
     }
   }
   return best?.id ?? null;
+}
+
+const TRAIL_WINDOW_US = 950_000;
+const SCROLL_TRAIL_WINDOW_US = 1_100_000;
+const TAP_RIPPLE_WINDOW_US = 600_000;
+
+function smoothstep(u) {
+  const t = Math.max(0, Math.min(1, u));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Computes smooth interpolated virtual cursor, expanding tap ripples, and fading pointer/scroll
+ * trails for the current playback timestamp (works both during rAF playback and manual scrubbing).
+ */
+export function computeInteractionOverlay(engine, currentIdx, playClockUs = null, layout = null) {
+  if (!engine || engine.events.length === 0 || currentIdx < 0) {
+    return { cursor: null, trailSegments: [], scrollTrails: [], ripples: [] };
+  }
+  const clampedIdx = Math.max(0, Math.min(currentIdx, engine.events.length - 1));
+  const currEv = engine.events[clampedIdx];
+  const nowUs = playClockUs != null ? Math.max(currEv.tUs, playClockUs) : currEv.tUs;
+  const epoch = currEv.epoch;
+
+  // Check if current index is inside a gap range
+  const inGap = engine.gapRanges.some((g) => clampedIdx >= g.startIdx && clampedIdx <= g.endIdx);
+  if (inGap) {
+    return { cursor: null, trailSegments: [], scrollTrails: [], ripples: [] };
+  }
+
+  // 1. Collect recent pointer & tap samples up to clampedIdx (same epoch, never across a gap)
+  const rawPoints = [];
+  let latestAnchor = null;
+  const ripples = [];
+
+  for (let i = clampedIdx; i >= 0; i -= 1) {
+    const e = engine.events[i];
+    if (e.epoch !== epoch || e.kind === "gap") break;
+    const ageUs = nowUs - e.tUs;
+    if (e.kind === "tap" || e.kind === "pointer") {
+      if (!latestAnchor) {
+        latestAnchor = {
+          idx: i,
+          x: e.x,
+          y: e.y,
+          tUs: e.tUs,
+          ageUs,
+          kind: e.kind,
+          phase: e.phase ?? "tap",
+          masked: Boolean(e.masked),
+          target: e.target ?? null,
+          seq: e.seq,
+        };
+      }
+      if (e.kind === "tap" && ageUs >= 0 && ageUs <= TAP_RIPPLE_WINDOW_US) {
+        ripples.push({
+          x: e.x,
+          y: e.y,
+          masked: Boolean(e.masked),
+          ageUs,
+          progress: Math.max(0, Math.min(1, ageUs / TAP_RIPPLE_WINDOW_US)),
+          target: e.target ?? null,
+          seq: e.seq,
+        });
+      }
+      if (ageUs >= 0 && ageUs <= TRAIL_WINDOW_US) {
+        rawPoints.unshift({
+          x: e.x,
+          y: e.y,
+          tUs: e.tUs,
+          ageUs,
+          kind: e.kind,
+          phase: e.phase ?? "tap",
+          masked: Boolean(e.masked),
+          seq: e.seq,
+        });
+      }
+    }
+    if (ageUs > Math.max(TRAIL_WINDOW_US, SCROLL_TRAIL_WINDOW_US) && latestAnchor) {
+      break;
+    }
+  }
+
+  // Build fading trail polyline segments (never bridge across masked points or long pauses)
+  const trailSegments = [];
+  let currentSeg = [];
+  for (const pt of rawPoints) {
+    if (pt.masked) {
+      if (currentSeg.length >= 2) trailSegments.push(currentSeg);
+      currentSeg = [];
+      continue;
+    }
+    if (currentSeg.length > 0) {
+      const prev = currentSeg[currentSeg.length - 1];
+      if (pt.tUs - prev.tUs > 480_000 || pt.phase === "down") {
+        if (currentSeg.length >= 2) trailSegments.push(currentSeg);
+        currentSeg = [];
+      }
+    }
+    currentSeg.push({
+      x: pt.x,
+      y: pt.y,
+      tUs: pt.tUs,
+      phase: pt.phase,
+      alpha: Math.max(0.12, 1 - pt.ageUs / TRAIL_WINDOW_US),
+    });
+  }
+  if (currentSeg.length >= 2) trailSegments.push(currentSeg);
+
+  // 2. Smoothly interpolate cursor toward the next pointer/tap event during continuous playback
+  let cursor = null;
+  if (latestAnchor) {
+    let nextAnchor = null;
+    if (!latestAnchor.masked) {
+      for (let i = clampedIdx + 1; i < engine.events.length; i += 1) {
+        const e = engine.events[i];
+        if (e.epoch !== epoch || e.kind === "gap") break;
+        if (e.tUs - latestAnchor.tUs > 600_000) break;
+        if ((e.kind === "pointer" || e.kind === "tap") && !e.masked) {
+          nextAnchor = e;
+          break;
+        }
+      }
+    }
+
+    let cx = latestAnchor.x;
+    let cy = latestAnchor.y;
+    if (nextAnchor && nowUs > latestAnchor.tUs && nextAnchor.tUs > latestAnchor.tUs) {
+      const u = smoothstep((nowUs - latestAnchor.tUs) / (nextAnchor.tUs - latestAnchor.tUs));
+      cx = latestAnchor.x + (nextAnchor.x - latestAnchor.x) * u;
+      cy = latestAnchor.y + (nextAnchor.y - latestAnchor.y) * u;
+      // Extend active trail tail smoothly to interpolated cursor
+      if (trailSegments.length > 0) {
+        const lastSeg = trailSegments[trailSegments.length - 1];
+        const tail = lastSeg[lastSeg.length - 1];
+        if (Math.hypot(cx - tail.x, cy - tail.y) > 1.5) {
+          lastSeg.push({ x: cx, y: cy, tUs: nowUs, phase: "move", alpha: 1 });
+        }
+      }
+    }
+
+    cursor = {
+      x: cx,
+      y: cy,
+      masked: latestAnchor.masked,
+      kind: latestAnchor.kind,
+      phase: latestAnchor.phase,
+      ageUs: latestAnchor.ageUs,
+      active: latestAnchor.ageUs <= 2_500_000,
+    };
+  }
+
+  // 3. Collect active scroll swipe trails (works even for traces without explicit pointer samples!)
+  const scrollTrails = [];
+  const scrollByNode = new Map();
+  for (let i = clampedIdx; i >= 0; i -= 1) {
+    const e = engine.events[i];
+    if (e.epoch !== epoch || e.kind === "gap") break;
+    const ageUs = nowUs - e.tUs;
+    if (ageUs > SCROLL_TRAIL_WINDOW_US) break;
+    if (e.kind === "scroll") {
+      if (!scrollByNode.has(e.id)) scrollByNode.set(e.id, []);
+      scrollByNode.get(e.id).unshift({ x: e.x, y: e.y, tUs: e.tUs, ageUs, final: Boolean(e.final) });
+    }
+  }
+
+  for (const [nodeId, samples] of scrollByNode.entries()) {
+    const entry = layout?.byId?.get(nodeId);
+    const rect = entry?.clippedRect || entry?.rect;
+    if (!rect || rect[2] < 24 || rect[3] < 24) continue;
+
+    // Look for an earlier baseline scroll offset right before the window for single-sample deltas
+    let baseX = samples[0].x;
+    let baseY = samples[0].y;
+    if (samples.length === 1) {
+      baseX = 0;
+      baseY = 0;
+      for (let i = clampedIdx - 1; i >= 0; i -= 1) {
+        const e = engine.events[i];
+        if (e.epoch !== epoch) break;
+        if (e.kind === "scroll" && e.id === nodeId && e.tUs < samples[0].tUs) {
+          baseX = e.x;
+          baseY = e.y;
+          break;
+        }
+      }
+    }
+
+    const last = samples[samples.length - 1];
+    const dy = last.y - baseY;
+    const dx = last.x - baseX;
+    if (Math.abs(dy) < 2 && Math.abs(dx) < 2) continue;
+
+    const anchorX = Math.max(
+      rect[0] + 28,
+      Math.min(rect[0] + rect[2] - 28, rect[0] + rect[2] * 0.78)
+    );
+    const midY = rect[1] + rect[3] * 0.52;
+    const span = Math.max(46, Math.min(rect[3] * 0.42, Math.abs(dy) * 0.55 + 36));
+    // Scrolling down into deeper content (dy > 0) corresponds to an upward swipe gesture
+    const dir = dy >= 0 ? -1 : 1;
+    const startY = Math.max(rect[1] + 22, Math.min(rect[1] + rect[3] - 22, midY - dir * span * 0.5));
+    const endY = Math.max(rect[1] + 22, Math.min(rect[1] + rect[3] - 22, midY + dir * span * 0.5));
+    const fade = Math.max(0.25, 1 - last.ageUs / SCROLL_TRAIL_WINDOW_US);
+
+    scrollTrails.push({
+      nodeId,
+      x1: anchorX,
+      y1: startY,
+      x2: anchorX,
+      y2: endY,
+      fromY: Math.round(baseY),
+      toY: Math.round(last.y),
+      deltaY: Math.round(dy),
+      deltaX: Math.round(dx),
+      direction: dy >= 0 ? "down" : "up",
+      alpha: fade,
+      final: last.final,
+    });
+
+    // If no explicit recent pointer sample exists, synthesize cursor at the scroll trail head
+    if (!cursor || cursor.ageUs > last.ageUs + 250_000) {
+      cursor = {
+        x: anchorX,
+        y: endY,
+        masked: false,
+        kind: "scroll",
+        phase: "scroll",
+        ageUs: last.ageUs,
+        active: true,
+      };
+    }
+  }
+
+  return { cursor, trailSegments, scrollTrails, ripples };
+}
+
+/**
+ * Builds the collapsible DFS UI node tree outline for the current frame, with quick filter pills
+ * (`all`, `offscreen`, `masked`, `modal_scroll`) and keyword/#id filtering.
+ */
+export function buildTreeOutline(snapshot, layout, options = {}) {
+  const filter = options.filter || "all";
+  const query = (options.query || "").trim().toLowerCase();
+  if (!snapshot?.mirror || !layout) {
+    return { rows: [], counts: { all: 0, offscreen: 0, masked: 0, modal_scroll: 0 }, matchCount: 0 };
+  }
+
+  const unappliedSet = new Set(snapshot.evidence?.unappliedBatches || []);
+  const orderIndex = new Map();
+  (snapshot.mirror.treeOrder || []).forEach((id, i) => orderIndex.set(id, i));
+
+  const counts = { all: 0, offscreen: 0, masked: 0, modal_scroll: 0 };
+  const allRows = [];
+  const byId = new Map();
+
+  for (const item of layout.items) {
+    const n = item.node;
+    const isOffscreen =
+      item.visibility === "clipped_by_ancestor" ||
+      item.visibility === "occluded_by_keyboard" ||
+      item.visibility === "outside_viewport";
+    const isMasked =
+      n.privacy === "mask_subtree" ||
+      Boolean(n.textMasked) ||
+      n.placeholder?.control === "sensitive_subtree";
+    const isModal = n.kind === "modal" || Boolean(n.modalState?.presented);
+    const isScroll = n.kind === "scroll" || n.scrollContent != null;
+    const isUnapplied = n.lastChangeBatch != null && unappliedSet.has(n.lastChangeBatch);
+
+    const badges = [];
+    if (isOffscreen) badges.push({ key: "offscreen", label: "视口外", tone: "amber" });
+    if (isMasked) badges.push({ key: "masked", label: "已遮罩", tone: "purple" });
+    if (isModal) badges.push({ key: "modal", label: "模态", tone: "purple" });
+    if (isScroll) badges.push({ key: "scroll", label: "滚动", tone: "accent" });
+    if (isUnapplied) badges.push({ key: "unapplied", label: "未确认", tone: "amber" });
+
+    counts.all += 1;
+    if (isOffscreen) counts.offscreen += 1;
+    if (isMasked) counts.masked += 1;
+    if (isModal || isScroll) counts.modal_scroll += 1;
+
+    const filterMatch =
+      filter === "all" ||
+      (filter === "offscreen" && isOffscreen) ||
+      (filter === "masked" && isMasked) ||
+      (filter === "modal_scroll" && (isModal || isScroll));
+
+    let queryMatch = true;
+    if (query) {
+      const hay = [
+        `#${n.id}`,
+        String(n.id),
+        n.kind,
+        n.privacy,
+        n.text || "",
+        n.placeholder?.control || "",
+        ...badges.map((b) => b.label),
+      ]
+        .join(" ")
+        .toLowerCase();
+      queryMatch = hay.includes(query);
+    }
+
+    const row = {
+      id: n.id,
+      parentId: n.parent ?? null,
+      depth: item.depth,
+      kind: n.kind,
+      privacy: n.privacy,
+      rect: item.rect,
+      frame: n.frame,
+      visibility: item.visibility,
+      text: n.text,
+      textMasked: Boolean(n.textMasked),
+      hasChildren: Array.isArray(n.children) && n.children.length > 0,
+      childrenIds: Array.isArray(n.children) ? [...n.children] : [],
+      treeOrderPos: orderIndex.has(n.id) ? orderIndex.get(n.id) : null,
+      badges,
+      isOffscreen,
+      isMasked,
+      isModal,
+      isScroll,
+      isUnapplied,
+      matched: filterMatch && queryMatch,
+      contextOnly: false,
+    };
+    allRows.push(row);
+    byId.set(n.id, row);
+  }
+
+  const filteringActive = filter !== "all" || query.length > 0;
+  if (!filteringActive) {
+    return { rows: allRows, counts, matchCount: allRows.length };
+  }
+
+  // Keep matched rows plus their ancestor chain so the tree hierarchy remains intact
+  const keepIds = new Set();
+  let matchCount = 0;
+  for (const row of allRows) {
+    if (row.matched) {
+      matchCount += 1;
+      keepIds.add(row.id);
+      let pid = row.parentId;
+      let hops = 0;
+      while (pid != null && hops < 128) {
+        keepIds.add(pid);
+        pid = byId.get(pid)?.parentId ?? null;
+        hops += 1;
+      }
+    }
+  }
+
+  const filteredRows = [];
+  for (const row of allRows) {
+    if (keepIds.has(row.id)) {
+      filteredRows.push({
+        ...row,
+        contextOnly: !row.matched,
+      });
+    }
+  }
+  return { rows: filteredRows, counts, matchCount };
+}
+
+/**
+ * Generates a self-contained, 100% offline single-file `.html` replay bundle for a single redacted
+ * trace session while preserving the strict zero-network CSP.
+ */
+export function buildStandaloneReplayHtml({
+  sessionLabel,
+  trace,
+  formatMeta = null,
+  cssText,
+  shellHtml,
+  runtimeJs,
+  theme = "light",
+}) {
+  // Strictly re-validate the trace before packaging
+  validateTrace(trace);
+  const safeTrace = JSON.parse(JSON.stringify(trace));
+  const payload = [
+    {
+      key: "exported-session",
+      label: sessionLabel || safeTrace.title || safeTrace.sessionId || "NSH Replay Session",
+      trace: safeTrace,
+      formatMeta: formatMeta
+        ? {
+            format: formatMeta.format || "standalone.html",
+            compressedBytes: formatMeta.compressedBytes ?? null,
+            uncompressedBytes: formatMeta.uncompressedBytes ?? null,
+            ratio: formatMeta.ratio ?? null,
+            savingsPct: formatMeta.savingsPct ?? null,
+            decodeMs: formatMeta.decodeMs ?? null,
+            crc32Hex: formatMeta.crc32Hex ?? null,
+          }
+        : null,
+    },
+  ];
+  const safeJson = JSON.stringify(payload).replace(/<\//g, "<\\/");
+  const safeTitle = String(safeTrace.title || "NSH Replay").replace(/[<>&"]/g, "");
+  const safeTheme = theme === "dark" ? "dark" : "light";
+  const safeCss = String(cssText || "").replace(/<\/style/gi, "<\\/style");
+  const safeRuntimeJs = String(runtimeJs || "").replace(/<\/script/gi, "<\\/script");
+
+  const closeStyle = "<" + "/style>";
+  const closeScript = "<" + "/script>";
+
+  return `<!DOCTYPE html>
+<html lang="zh-CN" data-theme="${safeTheme}">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; font-src 'none';" />
+  <title>NSH Replay · ${safeTitle}</title>
+  <style id="nsh-replay-style">${safeCss}${closeStyle}
+</head>
+<body>
+${shellHtml}
+  <div id="toast-msg" class="toast-msg" role="status"></div>
+  <script id="nsh-replay-demos">window.__NSH_REPLAY_DEMOS__ = ${safeJson};${closeScript}
+  <script id="nsh-replay-runtime" type="module">${safeRuntimeJs}${closeScript}
+</body>
+</html>
+`;
 }

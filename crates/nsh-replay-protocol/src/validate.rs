@@ -330,7 +330,7 @@ pub fn validate_trace_file(
                 let depth = validate_tree_structure(&parents, limits.max_tree_depth, seq)?;
                 max_depth_seen = max_depth_seen.max(depth);
             }
-            EventPayload::Tap { x, y, .. } => {
+            EventPayload::Tap { x, y, .. } | EventPayload::Pointer { x, y, .. } => {
                 check_coord(*x, limits.max_coord_abs, seq)?;
                 check_coord(*y, limits.max_coord_abs, seq)?;
             }

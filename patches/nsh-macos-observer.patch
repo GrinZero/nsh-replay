@@ -1,5 +1,5 @@
 diff --git a/crates/nsh-platform-macos/src/input.rs b/crates/nsh-platform-macos/src/input.rs
-index 96222fe63..834753eba 100644
+index 96222fe..14caa14 100644
 --- a/crates/nsh-platform-macos/src/input.rs
 +++ b/crates/nsh-platform-macos/src/input.rs
 @@ -2694,6 +2694,7 @@ fn down(
@@ -10,8 +10,30 @@ index 96222fe63..834753eba 100644
      // A selectable view around the view selects across its texts; else a
      // selectable text selects alone.
      let selecting = hit.as_ref().filter(|h| h.native.is_none()).and_then(|h| {
+@@ -4062,6 +4063,10 @@ fn held_button() -> Option<MouseButton> {
+ /// The mouse moved to `(x, y)`: updates `HOVERED` and raises
+ /// `onMouseEnter` / `onMouseLeave` along the views under it.
+ fn hover(surface: &Surface, root: &NshView, x: f32, y: f32, mouse: Mouse) {
++    if crate::surface::observer_enabled() {
++        let target_id = pick(root, x, y).map(|h| h.view.id());
++        crate::surface::observe_pointer_move(x, y, target_id);
++    }
+     let input = &surface.input;
+     if input.hover_tracked.borrow().is_empty() && input.hovered.borrow().is_empty() {
+         return;
+@@ -4598,6 +4603,10 @@ fn wheel_event(
+         WheelStep::Continue
+     };
+     let moved = dx != 0.0 || dy != 0.0;
++    if moved && crate::surface::observer_enabled() {
++        let target_id = pick(&event_root(surface), x, y).map(|h| h.view.id());
++        crate::surface::observe_pointer_scroll(x, y, target_id);
++    }
+     if moved
+         && input
+             .wheel_listener
 diff --git a/crates/nsh-platform-macos/src/lib.rs b/crates/nsh-platform-macos/src/lib.rs
-index 4ca35940f..710fd7605 100644
+index 4ca3594..710fd76 100644
 --- a/crates/nsh-platform-macos/src/lib.rs
 +++ b/crates/nsh-platform-macos/src/lib.rs
 @@ -101,5 +101,6 @@ pub use crate::{
@@ -22,7 +44,7 @@ index 4ca35940f..710fd7605 100644
      text::CoreTextEngine,
  };
 diff --git a/crates/nsh-platform-macos/src/scroll.rs b/crates/nsh-platform-macos/src/scroll.rs
-index 608bf5a7a..cea1d59b9 100644
+index 608bf5a..cea1d59 100644
 --- a/crates/nsh-platform-macos/src/scroll.rs
 +++ b/crates/nsh-platform-macos/src/scroll.rs
 @@ -1206,7 +1206,12 @@ fn bounce_index(
@@ -48,7 +70,7 @@ index 608bf5a7a..cea1d59b9 100644
  }
  
 diff --git a/crates/nsh-platform-macos/src/surface.rs b/crates/nsh-platform-macos/src/surface.rs
-index 5898a4887..6ff69c62d 100644
+index 5898a48..d2092ba 100644
 --- a/crates/nsh-platform-macos/src/surface.rs
 +++ b/crates/nsh-platform-macos/src/surface.rs
 @@ -43,7 +43,7 @@ use std::{
@@ -60,7 +82,7 @@ index 5898a4887..6ff69c62d 100644
          atomic::{AtomicBool, AtomicU64, Ordering},
      },
      time::{Duration, Instant},
-@@ -66,12 +66,86 @@ use rustc_hash::FxHashMap;
+@@ -66,12 +66,100 @@ use rustc_hash::FxHashMap;
  
  use crate::{animation::UiAnimation, mount::Mounter, text::CoreTextEngine, view::NshView};
  
@@ -79,6 +101,12 @@ index 5898a4887..6ff69c62d 100644
 +
 +    /// Called on the main thread on primary pointer press with root coordinates and hit target.
 +    fn on_tap(&self, _x: f32, _y: f32, _target: Option<NodeId>) {}
++
++    /// Called on the main thread on pointer movement with root coordinates and optional hit target.
++    fn on_pointer_move(&self, _x: f32, _y: f32, _target: Option<NodeId>) {}
++
++    /// Called on the main thread on wheel/trackpad scroll gestures with pointer coordinates.
++    fn on_pointer_scroll(&self, _x: f32, _y: f32, _target: Option<NodeId>) {}
 +
 +    /// Called on the main thread with authoritative absolute scroll offsets.
 +    fn on_scroll(&self, _id: NodeId, _x: f32, _y: f32, _is_final: bool) {}
@@ -101,7 +129,7 @@ index 5898a4887..6ff69c62d 100644
 +}
 +
 +#[inline]
-+fn observer_enabled() -> bool {
++pub(crate) fn observer_enabled() -> bool {
 +    OBSERVER_ENABLED.load(Ordering::Relaxed)
 +}
 +
@@ -124,6 +152,14 @@ index 5898a4887..6ff69c62d 100644
 +
 +pub(crate) fn observe_tap(x: f32, y: f32, target: Option<NodeId>) {
 +    let _ = with_observer(|o| o.on_tap(x, y, target));
++}
++
++pub(crate) fn observe_pointer_move(x: f32, y: f32, target: Option<NodeId>) {
++    let _ = with_observer(|o| o.on_pointer_move(x, y, target));
++}
++
++pub(crate) fn observe_pointer_scroll(x: f32, y: f32, target: Option<NodeId>) {
++    let _ = with_observer(|o| o.on_pointer_scroll(x, y, target));
 +}
 +
 +pub(crate) fn observe_scroll(id: NodeId, x: f32, y: f32, is_final: bool) {
@@ -150,7 +186,7 @@ index 5898a4887..6ff69c62d 100644
      Error(String),
      Frame,
      HotUpdateFailed,
-@@ -106,7 +180,7 @@ fn supersede(queued: &mut VecDeque<Message>, rasters: &crate::text::Rasters) {
+@@ -106,7 +194,7 @@ fn supersede(queued: &mut VecDeque<Message>, rasters: &crate::text::Rasters) {
          if later.is_empty() {
              break;
          }
@@ -159,7 +195,7 @@ index 5898a4887..6ff69c62d 100644
              break;
          };
          earlier.supersede(&mut batch.items, &mut later);
-@@ -273,12 +347,22 @@ impl MountSink for Sink {
+@@ -273,12 +361,22 @@ impl MountSink for Sink {
                  .unwrap_or_else(|err| err.into_inner());
              state.sync_scrolls(&self.raster_scrolls);
              crate::text::prerender_into(batch, scale, &mut state, |batch, rasters| {
@@ -183,7 +219,7 @@ index 5898a4887..6ff69c62d 100644
      fn report_error(&self, message: &str) {
          self.send(Message::Error(message.to_owned()));
      }
-@@ -1009,6 +1093,7 @@ impl Surface {
+@@ -1009,6 +1107,7 @@ impl Surface {
          crate::navigation::surface_resized(self, width, height);
          // Full screen and the window's size change the title bar's area.
          crate::chrome::update_area(self);
@@ -191,7 +227,7 @@ index 5898a4887..6ff69c62d 100644
          self.await_layout(ROOT_ID, Size::new(Points(width), Points(height)));
      }
  
-@@ -1144,7 +1229,7 @@ impl Surface {
+@@ -1144,7 +1243,7 @@ impl Surface {
                  };
                  if wait {
                      let mut queued = self.queued.borrow_mut();
@@ -200,7 +236,7 @@ index 5898a4887..6ff69c62d 100644
                          supersede(&mut queued, rasters);
                      }
                      queued.push_back(message);
-@@ -1177,12 +1262,15 @@ impl Surface {
+@@ -1177,12 +1276,15 @@ impl Surface {
      /// batch (applied).
      fn handle(self: &Rc<Self>, message: Message, monitor: Option<&PerfMonitor>) -> bool {
          match message {
@@ -218,7 +254,7 @@ index 5898a4887..6ff69c62d 100644
              }
              Message::Error(message) => {
 diff --git a/crates/nsh-platform-macos/src/text_input.rs b/crates/nsh-platform-macos/src/text_input.rs
-index f5b5210fc..44ebdb948 100644
+index f5b5210..44ebdb9 100644
 --- a/crates/nsh-platform-macos/src/text_input.rs
 +++ b/crates/nsh-platform-macos/src/text_input.rs
 @@ -588,6 +588,8 @@ impl Ctx {

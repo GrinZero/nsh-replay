@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Run offline replay engine tests (Node)
+        run: node --test web/tests/engine.test.mjs
+
+      - name: Verify offline player bundle consistency
+        run: |
+          node web/build.mjs
+          git diff --exit-code nsh-replay.html
+
+      - name: Repository hygiene check (no local absolute paths)
+        run: |
+          if git grep -nE '(/Users/|/home/[a-zA-Z0-9._-]+/)' -- ':!.github/workflows/ci.yml'; then
+            echo "ERROR: Personal absolute path detected in tracked files."
+            exit 1
+          fi

@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 use nsh_core::{Color, MountBatch, MountItem, NodeId, Points, ROOT_ID, TextAlign, ViewKind};
 use nsh_engine::MountSink;
 use nsh_replay_protocol::{
-    Op, PrivacyLevel, PrivacyPolicy, TextStyleMeta, ViewKindTag, redact_tap_coords,
+    Op, PointerPhase, PrivacyLevel, PrivacyPolicy, TextStyleMeta, ViewKindTag,
+    redact_pointer_coords, redact_tap_coords,
 };
 
 use crate::recorder::SessionRecorder;
@@ -199,36 +200,56 @@ impl MountTranslator {
         Some([x, y, w, h])
     }
 
-    /// Checks whether a tap hits a `MaskSubtree` node (by target NodeId or bounding box)
-    /// and strips inner target + fine coordinates before enqueueing.
-    pub fn redact_tap(&self, x: f32, y: f32, target: Option<u32>) -> (f32, f32, Option<u32>, bool) {
+    fn find_mask_subtree_hit(&self, x: f32, y: f32, target: Option<u32>) -> Option<(u32, [f32; 4])> {
         if let Some(tid) = target {
             if let Some(anc) = self.masked_subtree_ancestor(tid) {
                 if let Some(b) = self.screen_box(anc) {
-                    return redact_tap_coords(x, y, target, Some((anc, b)));
+                    return Some((anc, b));
                 }
             }
             if let Some(entry) = self.nodes.get(&tid) {
                 if entry.own_level == PrivacyLevel::MaskSubtree {
                     if let Some(b) = self.screen_box(tid) {
-                        return redact_tap_coords(x, y, target, Some((tid, b)));
+                        return Some((tid, b));
                     }
                 }
             }
         }
 
-        // Also check geometric containment against all MaskSubtree roots so coordinate-only taps
-        // inside sensitive subtrees cannot leak fine tap positions.
+        // Also check geometric containment against all MaskSubtree roots so coordinate-only
+        // taps/pointers inside sensitive subtrees cannot leak fine positions.
         for (&id, entry) in &self.nodes {
             if entry.own_level == PrivacyLevel::MaskSubtree {
                 if let Some(b) = self.screen_box(id) {
                     if x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3] {
-                        return redact_tap_coords(x, y, target, Some((id, b)));
+                        return Some((id, b));
                     }
                 }
             }
         }
-        redact_tap_coords(x, y, target, None)
+        None
+    }
+
+    /// Checks whether a tap hits a `MaskSubtree` node (by target NodeId or bounding box)
+    /// and strips inner target + fine coordinates before enqueueing.
+    pub fn redact_tap(&self, x: f32, y: f32, target: Option<u32>) -> (f32, f32, Option<u32>, bool) {
+        let hit = self.find_mask_subtree_hit(x, y, target);
+        redact_tap_coords(x, y, target, hit)
+    }
+
+    /// Redacts pointer samples before crossing threads:
+    /// - Continuous `Move` / `Scroll` inside any `MaskSubtree` returns `None` (dropped completely).
+    /// - Discrete `Down` / `Up` snaps to outer container center with `masked = true`.
+    pub fn redact_pointer(
+        &self,
+        x: f32,
+        y: f32,
+        phase: PointerPhase,
+        target: Option<u32>,
+    ) -> Option<(f32, f32, Option<u32>, bool)> {
+        let hit = self.find_mask_subtree_hit(x, y, target);
+        let is_continuous = matches!(phase, PointerPhase::Move | PointerPhase::Scroll);
+        redact_pointer_coords(x, y, target, is_continuous, hit)
     }
 
     /// Translates and redacts a real `nsh_core::MountBatch` into protocol v2 `Op`s.

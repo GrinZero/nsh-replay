@@ -9,9 +9,18 @@ import {
   DEFAULT_IMPORT_LIMITS,
   ReplayEngine,
   buildDiagnosticSummary,
+  buildStandaloneReplayHtml,
+  buildTreeOutline,
+  computeInteractionOverlay,
   computeLayout,
   validateTrace,
 } from "../src/engine.mjs";
+import {
+  computeCrc32,
+  decodeAnyTraceArrayBuffer,
+  decodeNshrecZstBytes,
+  isNshrContainer,
+} from "../src/zstd.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "../..");
@@ -235,4 +244,138 @@ test("Keyboard inset offscreen reply and unapplied batch states are accurately d
   assert.equal(unappliedSnap.evidence.committed, true);
   assert.equal(unappliedSnap.evidence.applied, false);
   assert.ok(unappliedSnap.evidence.unappliedCount >= 1);
+});
+
+test("Zstd .nshrec.zst offline decode matches JSON 100% and rejects corrupted/truncated containers", () => {
+  const cases = [
+    ["demo.nshrec.json", "demo.nshrec.zst"],
+    ["real-macos-demo.nshrec.json", "real-macos-demo.nshrec.zst"],
+  ];
+  for (const [jsonFile, zstFile] of cases) {
+    const jsonPath = path.join(rootDir, jsonFile);
+    const zstPath = path.join(rootDir, zstFile);
+    assert.ok(fs.existsSync(zstPath), `Missing ${zstFile}`);
+
+    const expectedTrace = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+    const zstBytes = new Uint8Array(fs.readFileSync(zstPath));
+    assert.equal(isNshrContainer(zstBytes), true);
+
+    const decoded = decodeAnyTraceArrayBuffer(zstBytes);
+    assert.equal(decoded.formatMeta.format, "nshrec.zst");
+    assert.ok(decoded.formatMeta.ratio > 3, `Expected strong compression on ${zstFile}`);
+    assert.deepEqual(decoded.trace, expectedTrace, `${zstFile} must decode identically to ${jsonFile}`);
+    validateTrace(decoded.trace, decoded.formatMeta.uncompressedBytes);
+
+    // Reject truncated container
+    assert.throws(
+      () => decodeNshrecZstBytes(zstBytes.subarray(0, zstBytes.length - 4)),
+      /truncated/i
+    );
+
+    // Reject bad magic
+    const badMagic = new Uint8Array(zstBytes);
+    badMagic[0] = 0x58;
+    assert.throws(() => decodeNshrecZstBytes(badMagic), /Invalid container magic/i);
+
+    // Reject CRC32 mismatch
+    const badCrc = new Uint8Array(zstBytes);
+    badCrc[20] ^= 0xff;
+    assert.throws(() => decodeNshrecZstBytes(badCrc), /CRC32/i);
+
+    // Reject zip-bomb uncompressed length header
+    const huge = new Uint8Array(zstBytes);
+    const dv = new DataView(huge.buffer, huge.byteOffset, huge.byteLength);
+    dv.setUint32(12, 100 * 1024 * 1024, true);
+    assert.throws(() => decodeNshrecZstBytes(huge), /exceeds limit/i);
+  }
+
+  // Sanity check CRC32 standard IEEE vector "123456789" -> 0xcbf43926
+  assert.equal(computeCrc32(new TextEncoder().encode("123456789")), 0xcbf43926);
+});
+
+test("Pointer trails & scroll swipe overlays respect MaskSubtree privacy and smooth interpolation", () => {
+  const { raw, trace, byteLength } = loadDemoTrace();
+  const engine = new ReplayEngine(trace, byteLength);
+
+  // Fine pointer coordinates inside VAULT_CARD MaskSubtree must never exist in trace
+  assert.ok(!raw.includes("118.4"), "fine masked pointer x leaked");
+  assert.ok(!raw.includes("136.7"), "fine masked pointer x leaked");
+  assert.ok(!raw.includes("224.3"), "fine masked pointer y leaked");
+
+  // At QA bookmark (5.10 s), there is a smooth pointer glide trail + active tap ripple
+  const bmIdx = engine.defaultStartIndex();
+  const bmSnap = engine.stateAtIndex(bmIdx);
+  const bmLayout = computeLayout(bmSnap);
+  const bmOverlay = computeInteractionOverlay(engine, bmIdx, bmSnap.tUs, bmLayout);
+  assert.ok(bmOverlay.cursor, "virtual cursor present at bookmark");
+  assert.ok(bmOverlay.trailSegments.length >= 1, "pointer trail segment rendered before bookmark tap");
+  assert.ok(bmOverlay.ripples.length >= 1, "active click ripple rendered at bookmark");
+
+  // At scroll final frame (6.42 s), both pointer scroll trail and scroll swipe vector appear
+  const scrollFinalIdx = trace.events.findIndex((e) => e.kind === "scroll" && e.final === true);
+  assert.ok(scrollFinalIdx > 0);
+  const scSnap = engine.stateAtIndex(scrollFinalIdx);
+  const scLayout = computeLayout(scSnap);
+  const scOverlay = computeInteractionOverlay(engine, scrollFinalIdx, scSnap.tUs, scLayout);
+  assert.ok(scOverlay.scrollTrails.length >= 1, "scroll swipe trail computed");
+  assert.equal(scOverlay.scrollTrails[0].toY, 248);
+
+  // Also verify real-macos-demo.nshrec.json generates scroll swipe trails even without explicit pointer events
+  const realTrace = JSON.parse(fs.readFileSync(path.join(rootDir, "real-macos-demo.nshrec.json"), "utf8"));
+  const realEngine = new ReplayEngine(realTrace);
+  const realScrollIdx = realTrace.events.findIndex((e) => e.kind === "scroll" && e.y > 50);
+  assert.ok(realScrollIdx > 0, "real macOS demo has scroll events");
+  const realSnap = realEngine.stateAtIndex(realScrollIdx);
+  const realOverlay = computeInteractionOverlay(realEngine, realScrollIdx, realSnap.tUs, computeLayout(realSnap));
+  assert.ok(realOverlay.scrollTrails.length >= 1, "real macOS scroll frame produces scroll trail");
+  assert.ok(realOverlay.cursor, "real macOS scroll frame synthesizes smooth cursor");
+});
+
+test("Tree outline DFS hierarchy, quick filters, and standalone HTML export integrity", () => {
+  const { trace, byteLength } = loadDemoTrace();
+  const engine = new ReplayEngine(trace, byteLength);
+
+  // At bookmark: verify offscreen, masked, and scroll filters
+  const bmSnap = engine.stateAtIndex(engine.defaultStartIndex());
+  const bmLayout = computeLayout(bmSnap);
+
+  const allOutline = buildTreeOutline(bmSnap, bmLayout, { filter: "all" });
+  assert.equal(allOutline.rows.length, bmLayout.items.length);
+  assert.ok(allOutline.counts.offscreen >= 1, "detects offscreen nodes");
+  assert.ok(allOutline.counts.masked >= 1, "detects masked nodes");
+  assert.ok(allOutline.counts.modal_scroll >= 1, "detects scroll container");
+
+  const offscreenOutline = buildTreeOutline(bmSnap, bmLayout, { filter: "offscreen" });
+  assert.ok(offscreenOutline.rows.some((r) => r.id === 70 && r.matched && r.isOffscreen));
+  // Ancestor context preserved
+  assert.ok(offscreenOutline.rows.some((r) => r.id === 30 && r.contextOnly));
+
+  const queryOutline = buildTreeOutline(bmSnap, bmLayout, { filter: "all", query: "#40" });
+  assert.ok(queryOutline.rows.some((r) => r.id === 40 && r.matched && r.isMasked));
+
+  // Real macOS demo modal filter check
+  const realTrace = JSON.parse(fs.readFileSync(path.join(rootDir, "real-macos-demo.nshrec.json"), "utf8"));
+  const realEngine = new ReplayEngine(realTrace);
+  const modalIdx = realTrace.events.findIndex(
+    (e) => e.kind === "commit" && e.ops.some((op) => op.op === "modal")
+  );
+  if (modalIdx >= 0) {
+    const mSnap = realEngine.stateAtIndex(modalIdx);
+    const mOutline = buildTreeOutline(mSnap, computeLayout(mSnap), { filter: "modal_scroll" });
+    assert.ok(mOutline.rows.some((r) => r.isModal && r.matched), "real macOS modal node matched");
+  }
+
+  // Standalone HTML export integrity
+  const html = buildStandaloneReplayHtml({
+    sessionLabel: "Exported Test Session",
+    trace,
+    cssText: "body{margin:0}",
+    shellHtml: "<div class=\"app-shell\"></div>",
+    runtimeJs: "console.log('ok');",
+    theme: "dark",
+  });
+  assert.ok(html.includes("default-src 'none'"), "standalone export preserves zero-network CSP");
+  assert.ok(html.includes("connect-src 'none'"), "standalone export blocks network calls");
+  assert.ok(html.includes("Exported Test Session"), "standalone export embeds session label");
+  assert.ok(!html.includes("CANARY_SUPER_LOOI_PRIVATE_KEY_90210"), "zero secret leakage in export");
 });

@@ -7,21 +7,52 @@ const rootDir = path.resolve(__dirname, "..");
 
 const templatePath = path.join(__dirname, "src", "template.html");
 const cssPath = path.join(__dirname, "src", "styles.css");
+const zstdPath = path.join(__dirname, "src", "zstd.mjs");
 const enginePath = path.join(__dirname, "src", "engine.mjs");
 const appPath = path.join(__dirname, "src", "app.mjs");
 const demoMainPath = path.join(rootDir, "demo.nshrec.json");
+const demoMainZstPath = path.join(rootDir, "demo.nshrec.zst");
 const demoCleanPath = path.join(__dirname, "src", "demo-clean.nshrec.json");
 const demoRealMacPath = path.join(rootDir, "real-macos-demo.nshrec.json");
+const demoRealMacZstPath = path.join(rootDir, "real-macos-demo.nshrec.zst");
 
 const template = fs.readFileSync(templatePath, "utf8");
 const css = fs.readFileSync(cssPath, "utf8");
+const zstdSrc = fs.readFileSync(zstdPath, "utf8");
 const engineSrc = fs.readFileSync(enginePath, "utf8");
 const appSrc = fs.readFileSync(appPath, "utf8");
 
-// Inline engine + app cleanly into a single module script (zero external imports / network calls).
+// Inline zstd + engine + app cleanly into a single module script (zero external imports / network calls).
+const strippedZstd = zstdSrc.replace(/^export\s+/gm, "");
 const strippedEngine = engineSrc.replace(/^export\s+/gm, "");
-const strippedApp = appSrc.replace(/^import\s+\{[\s\S]*?\}\s+from\s+["']\.\/engine\.mjs["'];?\s*/m, "");
-const bundledJs = `${strippedEngine}\n\n${strippedApp}`;
+const strippedApp = appSrc
+  .replace(/^import\s+\{[\s\S]*?\}\s+from\s+["']\.\/(?:engine|zstd)\.mjs["'];?\s*/gm, "");
+const bundledJs = `${strippedZstd}\n\n${strippedEngine}\n\n${strippedApp}`;
+
+function buildFormatMeta(jsonPath, zstPath) {
+  const prettyBytes = fs.statSync(jsonPath).size;
+  if (zstPath && fs.existsSync(zstPath)) {
+    const zstBytes = fs.statSync(zstPath).size;
+    return {
+      format: "embedded (zst avail)",
+      compressedBytes: zstBytes,
+      uncompressedBytes: prettyBytes,
+      ratio: prettyBytes / Math.max(1, zstBytes),
+      savingsPct: (1 - zstBytes / Math.max(1, prettyBytes)) * 100,
+      decodeMs: null,
+      crc32Hex: null,
+    };
+  }
+  return {
+    format: "embedded.json",
+    compressedBytes: prettyBytes,
+    uncompressedBytes: prettyBytes,
+    ratio: 1,
+    savingsPct: 0,
+    decodeMs: null,
+    crc32Hex: null,
+  };
+}
 
 const demos = [];
 if (fs.existsSync(demoMainPath)) {
@@ -30,6 +61,7 @@ if (fs.existsSync(demoMainPath)) {
     key: "demo-main",
     label: "Demo 1 · Super-LOOI 诊断会话（并发 / 键盘遮挡 / 缺口）",
     trace,
+    formatMeta: buildFormatMeta(demoMainPath, demoMainZstPath),
   });
 }
 if (fs.existsSync(demoCleanPath)) {
@@ -38,6 +70,7 @@ if (fs.existsSync(demoCleanPath)) {
     key: "demo-clean",
     label: "Demo 2 · Super-LOOI 完整无缺口对照会话",
     trace,
+    formatMeta: buildFormatMeta(demoCleanPath, null),
   });
 }
 if (fs.existsSync(demoRealMacPath)) {
@@ -46,6 +79,7 @@ if (fs.existsSync(demoRealMacPath)) {
     key: "demo-real-macos",
     label: "Demo 3 · macOS 真机实录会话 (nsh-platform-macos)",
     trace,
+    formatMeta: buildFormatMeta(demoRealMacPath, demoRealMacZstPath),
   });
 }
 

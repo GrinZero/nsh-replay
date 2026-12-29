@@ -9,10 +9,11 @@ use std::thread::{self, JoinHandle};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 use nsh_core::{MountBatch, ROOT_ID};
 use nsh_replay_protocol::{
-    BaseEvent, CoverageReport, EventPayload, EventV2, GapCode, IntegrityReport, IntegrityStatus,
-    MarkCode, MarkNamespace, MirrorReducer, Op, PROTOCOL_MAJOR, PROTOCOL_MINOR, PROTOCOL_VERSION,
-    PrivacyPolicy, SegmentChecksum, TimeRange, TraceFileV2, ViewportState, compute_fnv1a64,
-    default_mark_dictionary, schema::format_checksum,
+    BaseEvent, ContainerError, CoverageReport, DEFAULT_ZSTD_LEVEL, EventPayload, EventV2, GapCode,
+    IntegrityReport, IntegrityStatus, MarkCode, MarkNamespace, MirrorReducer, Op, PROTOCOL_MAJOR,
+    PROTOCOL_MINOR, PROTOCOL_VERSION, PointerPhase, PrivacyPolicy, SegmentChecksum, TimeRange,
+    TraceFileV2, ViewportState, compute_fnv1a64, default_mark_dictionary, encode_nshrec_zst,
+    schema::format_checksum,
 };
 use thiserror::Error;
 
@@ -20,6 +21,7 @@ use crate::adapter::MountTranslator;
 use crate::clock::{ReplayClock, SystemMonotonicClock};
 
 const SCROLL_COALESCE_INTERVAL_US: u64 = 33_333; // max 30 Hz for intermediate scroll samples
+const POINTER_COALESCE_INTERVAL_US: u64 = 33_333; // max 30 Hz for continuous pointer trail samples
 
 #[derive(Debug, Error)]
 pub enum RecorderError {
@@ -29,6 +31,8 @@ pub enum RecorderError {
     Io(#[from] std::io::Error),
     #[error("failed to serialize trace: {0}")]
     Serialize(#[from] serde_json::Error),
+    #[error("failed to encode compressed container: {0}")]
+    Container(#[from] ContainerError),
     #[error("writer thread panicked")]
     WriterPanicked,
 }
@@ -448,6 +452,8 @@ pub struct SessionRecorder {
     next_batch_id: AtomicU64,
     last_scroll_t_us: Mutex<BTreeMap<u32, u64>>,
     dropped_scroll_events: AtomicU64,
+    last_pointer_t_us: Mutex<Option<u64>>,
+    dropped_pointer_events: AtomicU64,
     overflow_flag: Arc<AtomicBool>,
     overflow_lost_ops: Arc<AtomicU64>,
 }
@@ -483,6 +489,8 @@ impl SessionRecorder {
             next_batch_id: AtomicU64::new(1),
             last_scroll_t_us: Mutex::new(BTreeMap::new()),
             dropped_scroll_events: AtomicU64::new(0),
+            last_pointer_t_us: Mutex::new(None),
+            dropped_pointer_events: AtomicU64::new(0),
             overflow_flag,
             overflow_lost_ops,
         })
@@ -635,6 +643,66 @@ impl SessionRecorder {
         let _ = self.tx.try_send(cmd);
     }
 
+    /// Records a throttled pointer / swipe trail sample.
+    /// - Continuous `Move`/`Scroll` samples are throttled to <= 30 Hz.
+    /// - Strictly enforces `MaskSubtree` privacy boundary BEFORE crossing threads: continuous
+    ///   samples inside any `MaskSubtree` are dropped (zero fine coordinate leakage).
+    pub fn record_pointer(
+        &self,
+        x: f32,
+        y: f32,
+        phase: PointerPhase,
+        target: Option<u32>,
+    ) -> bool {
+        if !self.is_active() || !x.is_finite() || !y.is_finite() {
+            return false;
+        }
+        let t_us = self.clock.now_us();
+        let is_continuous = matches!(phase, PointerPhase::Move | PointerPhase::Scroll);
+        if is_continuous {
+            if let Ok(mut last) = self.last_pointer_t_us.lock() {
+                if let Some(prev) = *last {
+                    if t_us.saturating_sub(prev) < POINTER_COALESCE_INTERVAL_US {
+                        self.dropped_pointer_events.fetch_add(1, Ordering::Relaxed);
+                        return false;
+                    }
+                }
+                *last = Some(t_us);
+            }
+        } else if let Ok(mut last) = self.last_pointer_t_us.lock() {
+            *last = Some(t_us);
+        }
+
+        let redacted = match self.translator.lock() {
+            Ok(tr) => tr.redact_pointer(x, y, phase, target),
+            Err(_) => Some((x, y, target, false)),
+        };
+        let Some((rx, ry, rtarget, masked)) = redacted else {
+            self.dropped_pointer_events.fetch_add(1, Ordering::Relaxed);
+            return false;
+        };
+
+        let cmd = WriterCommand::Event {
+            t_us,
+            epoch: self.epoch.load(Ordering::SeqCst),
+            payload: EventPayload::Pointer {
+                x: rx,
+                y: ry,
+                phase,
+                target: rtarget,
+                masked,
+            },
+            placeholders: BTreeMap::new(),
+        };
+        match self.tx.try_send(cmd) {
+            Ok(()) => true,
+            Err(_) => {
+                self.dropped_pointer_events.fetch_add(1, Ordering::Relaxed);
+                false
+            }
+        }
+    }
+
     /// Records an absolute platform scroll offset. Intermediate updates are coalesced to <= 30 Hz;
     /// final settled updates (`is_final == true`) are always recorded.
     pub fn record_scroll(&self, id: u32, x: f32, y: f32, is_final: bool) {
@@ -776,6 +844,27 @@ impl SessionRecorder {
 
     /// Exports a `TraceFileV2` atomically using a sibling temp file + fsync + rename.
     pub fn export_atomic(trace: &TraceFileV2, target_path: &Path) -> Result<(), RecorderError> {
+        let json_bytes = serde_json::to_vec_pretty(trace)?;
+        Self::write_bytes_atomic(&json_bytes, target_path)
+    }
+
+    /// Exports a `TraceFileV2` into the compact `.nshrec.zst` binary container (`NSHR` + CRC32 + Zstd)
+    /// atomically using a sibling temp file + fsync + rename. Returns written byte length.
+    pub fn export_zst_atomic(trace: &TraceFileV2, target_path: &Path) -> Result<usize, RecorderError> {
+        Self::export_zst_atomic_with_level(trace, target_path, DEFAULT_ZSTD_LEVEL)
+    }
+
+    pub fn export_zst_atomic_with_level(
+        trace: &TraceFileV2,
+        target_path: &Path,
+        level: i32,
+    ) -> Result<usize, RecorderError> {
+        let bytes = encode_nshrec_zst(trace, level)?;
+        Self::write_bytes_atomic(&bytes, target_path)?;
+        Ok(bytes.len())
+    }
+
+    fn write_bytes_atomic(bytes: &[u8], target_path: &Path) -> Result<(), RecorderError> {
         if let Some(parent) = target_path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
@@ -785,12 +874,11 @@ impl SessionRecorder {
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("trace.nshrec.json");
-        let tmp_path = target_path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
-
-        let json_bytes = serde_json::to_vec_pretty(trace)?;
+        let tmp_path =
+            target_path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
         {
             let mut f = File::create(&tmp_path)?;
-            f.write_all(&json_bytes)?;
+            f.write_all(bytes)?;
             f.sync_all()?;
         }
         std::fs::rename(&tmp_path, target_path)?;
@@ -799,6 +887,10 @@ impl SessionRecorder {
 
     pub fn dropped_scroll_events(&self) -> u64 {
         self.dropped_scroll_events.load(Ordering::Relaxed)
+    }
+
+    pub fn dropped_pointer_events(&self) -> u64 {
+        self.dropped_pointer_events.load(Ordering::Relaxed)
     }
 }
 

@@ -7,7 +7,7 @@ use nsh_engine::{Bundle, HostChannel};
 use nsh_platform_macos::{
     AppOptions, AppSource, PlatformObserver, run_app, set_platform_observer, set_ui_sets,
 };
-use nsh_replay_protocol::{MarkCode, MarkNamespace, PrivacyPolicy, ViewportState};
+use nsh_replay_protocol::{MarkCode, MarkNamespace, PointerPhase, PrivacyPolicy, ViewportState};
 use nsh_replay_recorder::{RecorderConfig, SessionRecorder};
 use serde_json::json;
 
@@ -30,6 +30,14 @@ impl PlatformObserver for ReplayPlatformObserver {
 
     fn on_tap(&self, x: f32, y: f32, target: Option<NodeId>) {
         self.recorder.record_tap(x, y, target);
+    }
+
+    fn on_pointer_move(&self, x: f32, y: f32, target: Option<NodeId>) {
+        self.recorder.record_pointer(x, y, PointerPhase::Move, target);
+    }
+
+    fn on_pointer_scroll(&self, x: f32, y: f32, target: Option<NodeId>) {
+        self.recorder.record_pointer(x, y, PointerPhase::Scroll, target);
     }
 
     fn on_scroll(&self, id: NodeId, x: f32, y: f32, is_final: bool) {

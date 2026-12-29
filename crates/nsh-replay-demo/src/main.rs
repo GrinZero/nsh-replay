@@ -1,13 +1,15 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use nsh_core::{
     ApproxTextEngine, Core, Op as CoreOp, Points, Prop, ROOT_ID, Style, StylePatch, StyleValue,
     Tag, geometry::Size,
 };
 use nsh_replay_protocol::{
-    GapCode, ImportLimits, MarkCode, MarkNamespace, PrivacyPolicy, ViewportState,
-    validate_trace_file,
+    ContainerEncoding, DEFAULT_ZSTD_LEVEL, GapCode, ImportLimits, MarkCode, MarkNamespace,
+    PointerPhase, PrivacyPolicy, TraceFileV2, ViewportState, decode_nshrec_zst,
+    encode_nshrec_zst_with_encoding, validate_trace_bytes, validate_trace_file,
 };
 use nsh_replay_recorder::{
     ManualClock, NoopMountSink, ObservingMountSink, RecorderConfig, SessionRecorder,
@@ -485,15 +487,36 @@ fn run_chat_scenario(include_unapplied_and_gap: bool) -> nsh_replay_protocol::Tr
     recorder.record_applied(&[b1]);
 
     // -------------------------------------------------------------------------
-    // t = 0.70s: User taps inside MaskSubtree vault card (coords & target stripped)
+    // t = 0.70s: User moves pointer across screen -> into MaskSubtree vault card
+    //            (continuous Move samples inside MaskSubtree are dropped; Tap snaps to center)
     // -------------------------------------------------------------------------
+    for (dt_ms, px, py) in [
+        (420, 72.0, 132.0),
+        (465, 90.0, 152.0),
+        (515, 106.0, 174.0),
+        // Inside VAULT_CARD MaskSubtree: must be silently dropped (zero fine coord leak!)
+        (570, 118.4, 212.9),
+        (625, 136.7, 224.3),
+    ] {
+        clock.set_us(dt_ms * 1_000);
+        recorder.record_pointer(px, py, PointerPhase::Move, None);
+    }
     clock.set_us(700_000);
     recorder.record_tap(118.4, 212.9, Some(ChatIds::VAULT_INNER_SECRET));
 
     // -------------------------------------------------------------------------
-    // t = 1.00s: User taps input -> Keyboard opens (viewport inset bottom = 302 pt)
+    // t = 1.00s: User glides pointer down to input -> Keyboard opens (inset bottom = 302 pt)
     //            User types private message containing SECRET_DRAFT_CANARY (zero plaintext!)
     // -------------------------------------------------------------------------
+    for (dt_ms, px, py) in [
+        (820, 168.0, 420.0),
+        (865, 162.0, 540.0),
+        (915, 156.0, 665.0),
+        (960, 153.0, 742.0),
+    ] {
+        clock.set_us(dt_ms * 1_000);
+        recorder.record_pointer(px, py, PointerPhase::Move, None);
+    }
     clock.set_us(1_000_000);
     recorder.record_tap(152.0, 774.0, Some(ChatIds::INPUT_BOX));
     clock.set_us(1_120_000);
@@ -535,8 +558,16 @@ fn run_chat_scenario(include_unapplied_and_gap: bool) -> nsh_replay_protocol::Tr
     recorder.record_applied(&[b_type]);
 
     // -------------------------------------------------------------------------
-    // t = 1.80s: Tap Send -> Request #1 starts; user message #1 + Agent #1 placeholder
+    // t = 1.80s: Glide to Send -> Request #1 starts; user message #1 + Agent #1 placeholder
     // -------------------------------------------------------------------------
+    for (dt_ms, px, py) in [
+        (1_640, 210.0, 518.0),
+        (1_690, 268.0, 516.0),
+        (1_745, 316.0, 514.0),
+    ] {
+        clock.set_us(dt_ms * 1_000);
+        recorder.record_pointer(px, py, PointerPhase::Move, None);
+    }
     clock.set_us(1_800_000);
     recorder.record_tap(341.0, 514.0, Some(ChatIds::SEND_BTN));
     recorder.record_mark(MarkNamespace::Chat, MarkCode::Send, Some(1));
@@ -838,8 +869,17 @@ fn run_chat_scenario(include_unapplied_and_gap: bool) -> nsh_replay_protocol::Tr
 
     // -------------------------------------------------------------------------
     // t = 5.10s: User thinks "UI didn't respond" because new card is hidden below keyboard!
-    //            User taps "标记问题" -> QA Bookmark (default playback stop point!)
+    //            User glides up to "标记问题" -> QA Bookmark (default playback stop point!)
     // -------------------------------------------------------------------------
+    for (dt_ms, px, py) in [
+        (4_840, 260.0, 340.0),
+        (4_895, 286.0, 248.0),
+        (4_955, 308.0, 162.0),
+        (5_020, 324.0, 98.0),
+    ] {
+        clock.set_us(dt_ms * 1_000);
+        recorder.record_pointer(px, py, PointerPhase::Move, None);
+    }
     clock.set_us(5_100_000);
     recorder.record_tap(332.0, 74.0, Some(ChatIds::BOOKMARK_BTN));
     recorder.record_mark(MarkNamespace::Qa, MarkCode::Bookmark, Some(1));
@@ -868,14 +908,16 @@ fn run_chat_scenario(include_unapplied_and_gap: bool) -> nsh_replay_protocol::Tr
     recorder.record_applied(&[b_kb_down]);
 
     // Inertial scroll (absolute offsets; intermediate steps <= 30 Hz + final settled offset)
-    for (dt_ms, offset_y, is_final) in [
-        (6_200, 48.0, false),
-        (6_240, 112.0, false),
-        (6_285, 176.0, false),
-        (6_340, 224.0, false),
-        (6_420, 248.0, true),
+    // paired with upward finger swipe trail samples outside MaskSubtree
+    for (dt_ms, offset_y, is_final, py) in [
+        (6_200, 48.0, false, 620.0),
+        (6_240, 112.0, false, 540.0),
+        (6_285, 176.0, false, 456.0),
+        (6_340, 224.0, false, 386.0),
+        (6_420, 248.0, true, 342.0),
     ] {
         clock.set_us(dt_ms * 1_000);
+        recorder.record_pointer(208.0, py, PointerPhase::Scroll, Some(ChatIds::SCROLL));
         recorder.record_scroll(ChatIds::SCROLL, 0.0, offset_y, is_final);
     }
 
@@ -961,20 +1003,103 @@ fn run_chat_scenario(include_unapplied_and_gap: bool) -> nsh_replay_protocol::Tr
     trace
 }
 
+fn benchmark_and_export_zst(label: &str, trace: &TraceFileV2, zst_path: &Path) {
+    let pretty_json = serde_json::to_vec_pretty(trace).expect("pretty json");
+    let compact_json = serde_json::to_vec(trace).expect("compact json");
+
+    let t0 = Instant::now();
+    let json_zst = encode_nshrec_zst_with_encoding(trace, ContainerEncoding::Json, DEFAULT_ZSTD_LEVEL)
+        .expect("encode json+zst");
+    let json_zst_enc_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let t1 = Instant::now();
+    let (decoded_json_zst, _, _) =
+        decode_nshrec_zst(&json_zst, ImportLimits::default()).expect("decode json+zst");
+    let json_zst_dec_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(decoded_json_zst.events.len(), trace.events.len());
+
+    let t2 = Instant::now();
+    let mp_zst = encode_nshrec_zst_with_encoding(
+        trace,
+        ContainerEncoding::MessagePack,
+        DEFAULT_ZSTD_LEVEL,
+    )
+    .expect("encode msgpack+zst");
+    let mp_zst_enc_ms = t2.elapsed().as_secs_f64() * 1000.0;
+
+    let t3 = Instant::now();
+    let (decoded_mp_zst, _, _) =
+        decode_nshrec_zst(&mp_zst, ImportLimits::default()).expect("decode msgpack+zst");
+    let mp_zst_dec_ms = t3.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(decoded_mp_zst.events.len(), trace.events.len());
+
+    SessionRecorder::export_zst_atomic(trace, zst_path).expect("atomic export .nshrec.zst");
+
+    let pretty_len = pretty_json.len();
+    let compact_len = compact_json.len();
+    let json_zst_len = json_zst.len();
+    let mp_zst_len = mp_zst.len();
+    let ratio_vs_pretty = pretty_len as f64 / json_zst_len as f64;
+    let savings_vs_pretty = (1.0 - (json_zst_len as f64 / pretty_len as f64)) * 100.0;
+    let ratio_vs_compact = compact_len as f64 / json_zst_len as f64;
+    let mp_ratio_vs_pretty = pretty_len as f64 / mp_zst_len as f64;
+
+    println!(
+        "[Benchmark: {label}] events={} | Pretty JSON={} B | Compact JSON={} B | JSON+Zstd (.nshrec.zst)={} B ({ratio_vs_pretty:.2}x / -{savings_vs_pretty:.1}% vs pretty, {ratio_vs_compact:.2}x vs compact, enc={json_zst_enc_ms:.2}ms dec={json_zst_dec_ms:.2}ms) | MsgPack+Zstd={} B ({mp_ratio_vs_pretty:.2}x vs pretty, enc={mp_zst_enc_ms:.2}ms dec={mp_zst_dec_ms:.2}ms) -> {}",
+        trace.events.len(),
+        pretty_len,
+        compact_len,
+        json_zst_len,
+        mp_zst_len,
+        zst_path.display(),
+    );
+}
+
 fn main() {
-    let out_arg = std::env::args().nth(1);
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--convert") {
+        let input = PathBuf::from(
+            args.get(2)
+                .expect("Usage: nsh-replay-demo --convert <input.nshrec.json> [output.nshrec.zst]"),
+        );
+        let output = args.get(3).map(PathBuf::from).unwrap_or_else(|| {
+            let s = input.to_string_lossy();
+            if let Some(prefix) = s.strip_suffix(".nshrec.json") {
+                PathBuf::from(format!("{prefix}.nshrec.zst"))
+            } else {
+                input.with_extension("nshrec.zst")
+            }
+        });
+        let raw = std::fs::read(&input).expect("read input trace");
+        let (trace, _) = validate_trace_bytes(&raw, ImportLimits::default()).expect("valid input trace");
+        benchmark_and_export_zst(&input.display().to_string(), &trace, &output);
+        return;
+    }
+
+    let out_arg = args.get(1).cloned();
     let main_path = out_arg
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("demo.nshrec.json"));
+    let main_zst_path = PathBuf::from("demo.nshrec.zst");
 
     let main_trace = run_chat_scenario(true);
     SessionRecorder::export_atomic(&main_trace, &main_path)
         .expect("atomic export demo.nshrec.json");
+    benchmark_and_export_zst("demo", &main_trace, &main_zst_path);
 
     let clean_path = PathBuf::from("web/src/demo-clean.nshrec.json");
     let clean_trace = run_chat_scenario(false);
     SessionRecorder::export_atomic(&clean_trace, &clean_path)
         .expect("atomic export demo-clean.nshrec.json");
+
+    let real_macos_json = PathBuf::from("real-macos-demo.nshrec.json");
+    let real_macos_zst = PathBuf::from("real-macos-demo.nshrec.zst");
+    if real_macos_json.exists() {
+        let raw = std::fs::read(&real_macos_json).expect("read real-macos-demo.nshrec.json");
+        let (real_trace, _) =
+            validate_trace_bytes(&raw, ImportLimits::default()).expect("valid real macos trace");
+        benchmark_and_export_zst("real-macos-demo", &real_trace, &real_macos_zst);
+    }
 
     println!(
         "Exported main trace: {} ({} events, {} committed batches, {} applied, gaps={}, status={:?})",

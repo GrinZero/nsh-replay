@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; font-src 'none';" />
   <title>NSH Replay · 离线结构化会话回放器</title>
-  <style>/*__INLINE_CSS__*/</style>
+  <style id="nsh-replay-style">/*__INLINE_CSS__*/</style>
 </head>
 <body>
   <div class="app-shell">
@@ -16,7 +16,7 @@
           <span>NSH Replay</span>
         </div>
         <select id="session-select" class="session-select" aria-label="选择会话"></select>
-        <input id="file-input" type="file" accept=".json,.nshrec.json" hidden />
+        <input id="file-input" type="file" accept=".json,.nshrec.json,.zst,.nshrec.zst" hidden />
         <button id="btn-import" class="btn" type="button">导入文件</button>
         <button id="btn-clear" class="btn btn-ghost" type="button">清空</button>
       </div>
@@ -24,7 +24,8 @@
         <div id="meta-strip" class="meta-strip"></div>
       </div>
       <div class="topbar-right">
-        <button id="btn-copy-summary" class="btn" type="button">复制排查摘要</button>
+        <button id="btn-export-html" class="btn" type="button" title="导出独立回放包 (.html)：将当前脱敏会话打包为可双击离线播放的单文件 HTML">导出独立 HTML</button>
+        <button id="btn-copy-summary" class="btn" type="button" title="复制脱敏排查摘要">复制摘要</button>
         <button id="btn-theme" class="btn" type="button">深色模式</button>
       </div>
     </header>
@@ -41,6 +42,7 @@
             <button id="btn-wireframe" class="btn btn-ghost" type="button">节点边界</button>
             <button id="btn-clip-boxes" class="btn btn-ghost" type="button">裁剪区域</button>
             <button id="btn-offscreen-ghosts" class="btn btn-ghost" type="button">视口外轮廓</button>
+            <button id="btn-trails" class="btn btn-ghost btn-active" type="button">交互轨迹</button>
           </div>
           <div class="stage-toolbar-group">
             <span id="stage-evidence-pill" class="pill pill-unknown">就绪</span>
@@ -53,6 +55,13 @@
       </section>
 
       <aside class="inspector-pane">
+        <div class="inspector-tabs" role="tablist" aria-label="右侧面板切换">
+          <button id="tab-inspector" class="inspector-tab is-active" type="button" role="tab" aria-selected="true">属性检查</button>
+          <button id="tab-tree" class="inspector-tab" type="button" role="tab" aria-selected="false">
+            <span>节点树</span>
+            <span id="tree-count-badge" class="tab-count">0</span>
+          </button>
+        </div>
         <div id="inspector-scroll" class="inspector-scroll"></div>
       </aside>
     </main>
@@ -97,7 +106,7 @@
 
   <div id="toast-msg" class="toast-msg" role="status"></div>
 
-  <script>/*__INLINE_DEMOS__*/</script>
-  <script type="module">/*__INLINE_JS__*/</script>
+  <script id="nsh-replay-demos">/*__INLINE_DEMOS__*/</script>
+  <script id="nsh-replay-runtime" type="module">/*__INLINE_JS__*/</script>
 </body>
 </html>

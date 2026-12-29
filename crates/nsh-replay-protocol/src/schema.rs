@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
+use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 
 use crate::privacy::{PrivacyLevel, PrivacyPolicySummary};
 
@@ -238,6 +239,15 @@ pub struct EventV2 {
     pub payload: EventPayload,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerPhase {
+    Move,
+    Down,
+    Up,
+    Scroll,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EventPayload {
@@ -252,6 +262,15 @@ pub enum EventPayload {
     Tap {
         x: f32,
         y: f32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        target: Option<u32>,
+        #[serde(default)]
+        masked: bool,
+    },
+    Pointer {
+        x: f32,
+        y: f32,
+        phase: PointerPhase,
         #[serde(skip_serializing_if = "Option::is_none")]
         target: Option<u32>,
         #[serde(default)]
@@ -509,12 +528,55 @@ pub struct PlaceholderInfo {
     pub reason: String,
 }
 
+fn deserialize_u32_map<'de, D, V>(deserializer: D) -> Result<BTreeMap<u32, V>, D::Error>
+where
+    D: Deserializer<'de>,
+    V: Deserialize<'de>,
+{
+    #[derive(Eq, Ord, PartialEq, PartialOrd)]
+    struct U32Key(u32);
+    impl<'de> Deserialize<'de> for U32Key {
+        fn deserialize<D2>(deserializer: D2) -> Result<Self, D2::Error>
+        where
+            D2: Deserializer<'de>,
+        {
+            struct U32KeyVisitor;
+            impl<'de> de::Visitor<'de> for U32KeyVisitor {
+                type Value = U32Key;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("a u32 or decimal string node id")
+                }
+                fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                    u32::try_from(v)
+                        .map(U32Key)
+                        .map_err(|_| E::custom(format!("node id out of u32 range: {v}")))
+                }
+                fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                    u32::try_from(v)
+                        .map(U32Key)
+                        .map_err(|_| E::custom(format!("node id out of u32 range: {v}")))
+                }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                    v.parse::<u32>()
+                        .map(U32Key)
+                        .map_err(|_| E::custom(format!("invalid u32 node id '{v}'")))
+                }
+            }
+            deserializer.deserialize_any(U32KeyVisitor)
+        }
+    }
+
+    let raw = BTreeMap::<U32Key, V>::deserialize(deserializer)?;
+    Ok(raw.into_iter().map(|(k, v)| (k.0, v)).collect())
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MirrorState {
     pub root: u32,
     pub epoch: u32,
     pub viewport: ViewportState,
+    #[serde(deserialize_with = "deserialize_u32_map")]
     pub nodes: BTreeMap<u32, MirrorNode>,
     pub tree_order: Vec<u32>,
     pub unapplied_batches: Vec<u64>,

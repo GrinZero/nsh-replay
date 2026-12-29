@@ -6,8 +6,10 @@ use nsh_core::{
 };
 use nsh_engine::MountSink;
 use nsh_replay_protocol::{
-    EventPayload, GapCode, ImportLimits, IntegrityStatus, MarkCode, MarkNamespace, MirrorReducer,
-    Op, PrivacyLevel, ValidationError, validate_trace_bytes, validate_trace_file,
+    ContainerEncoding, ContainerError, DEFAULT_ZSTD_LEVEL, EventPayload, GapCode, ImportLimits,
+    IntegrityStatus, MarkCode, MarkNamespace, MirrorReducer, NSHR_HEADER_LEN, NSHR_MAGIC, Op,
+    PointerPhase, PrivacyLevel, ValidationError, decode_any_trace_bytes, decode_nshrec_zst,
+    encode_nshrec_zst, encode_nshrec_zst_with_encoding, validate_trace_bytes, validate_trace_file,
 };
 
 use crate::{
@@ -734,4 +736,216 @@ fn cull_remount_same_node_id_keeps_distinct_lifecycle_identity() {
     let second = second_life.expect("second mount after cull");
     assert_ne!(first.3, second.3, "created_seq must distinguish culled remount");
     assert_ne!(first.4, second.4, "gen must increment on remount");
+}
+
+#[test]
+fn zst_container_roundtrip_and_corruption_rejection() {
+    let clock = Arc::new(ManualClock::new(0));
+    let recorder = SessionRecorder::start_with_clock(RecorderConfig::default(), clock.clone());
+    recorder.record_commit_ops(
+        vec![
+            Op::Create {
+                id: 10,
+                kind: nsh_replay_protocol::ViewKindTag::View,
+                privacy: PrivacyLevel::MaskText,
+                generation: 1,
+            },
+            Op::Insert {
+                parent: ROOT_ID,
+                child: 10,
+                before: None,
+            },
+            Op::Frame {
+                id: 10,
+                x: 0.0,
+                y: 0.0,
+                w: 390.0,
+                h: 844.0,
+            },
+        ],
+        0,
+    );
+    clock.advance_ms(40);
+    recorder.record_pointer(120.0, 220.0, PointerPhase::Move, Some(10));
+    clock.advance_ms(40);
+    recorder.record_tap(120.0, 220.0, Some(10));
+    let trace = recorder.finish().unwrap();
+
+    // 1. JSON + Zstd container round-trip
+    let encoded = encode_nshrec_zst(&trace, DEFAULT_ZSTD_LEVEL).expect("encode .nshrec.zst");
+    assert_eq!(&encoded[0..4], &NSHR_MAGIC);
+    let (decoded, header, report) =
+        decode_nshrec_zst(&encoded, ImportLimits::default()).expect("decode .nshrec.zst");
+    assert_eq!(header.encoding, ContainerEncoding::Json);
+    assert_eq!(decoded, trace);
+    assert_eq!(report.event_count, trace.events.len());
+
+    // 2. MessagePack + Zstd container round-trip
+    let encoded_mp = encode_nshrec_zst_with_encoding(
+        &trace,
+        ContainerEncoding::MessagePack,
+        DEFAULT_ZSTD_LEVEL,
+    )
+    .expect("encode msgpack+zst");
+    let (decoded_mp, header_mp, _) =
+        decode_nshrec_zst(&encoded_mp, ImportLimits::default()).expect("decode msgpack+zst");
+    assert_eq!(header_mp.encoding, ContainerEncoding::MessagePack);
+    assert_eq!(decoded_mp, trace);
+
+    // 3. Auto-detect works for both JSON and ZST
+    let (auto_trace, auto_hdr, _) =
+        decode_any_trace_bytes(&encoded, ImportLimits::default()).expect("auto decode zst");
+    assert!(auto_hdr.is_some());
+    assert_eq!(auto_trace, trace);
+
+    // 4. Reject invalid magic
+    let mut bad_magic = encoded.clone();
+    bad_magic[0] = b'X';
+    assert!(matches!(
+        decode_nshrec_zst(&bad_magic, ImportLimits::default()).unwrap_err(),
+        ContainerError::InvalidMagic(_)
+    ));
+
+    // 5. Reject truncated payload
+    let truncated = &encoded[..encoded.len() - 5];
+    assert!(matches!(
+        decode_nshrec_zst(truncated, ImportLimits::default()).unwrap_err(),
+        ContainerError::TruncatedPayload { .. }
+    ));
+
+    // 6. Reject CRC32 tampering
+    let mut bad_crc = encoded.clone();
+    bad_crc[20] ^= 0xFF;
+    assert!(matches!(
+        decode_nshrec_zst(&bad_crc, ImportLimits::default()).unwrap_err(),
+        ContainerError::Crc32Mismatch { .. }
+    ));
+
+    // 7. Reject corrupted compressed payload bytes
+    let mut flipped_body = encoded.clone();
+    let mid = NSHR_HEADER_LEN + (flipped_body.len() - NSHR_HEADER_LEN) / 2;
+    flipped_body[mid] ^= 0x55;
+    assert!(decode_nshrec_zst(&flipped_body, ImportLimits::default()).is_err());
+
+    // 8. Reject oversized uncompressed length header (zip-bomb defense)
+    let mut huge_len = encoded.clone();
+    huge_len[12..16].copy_from_slice(&(u32::MAX - 1).to_le_bytes());
+    assert!(matches!(
+        decode_nshrec_zst(&huge_len, ImportLimits::default()).unwrap_err(),
+        ContainerError::PayloadTooLarge { .. }
+    ));
+
+    // 9. Atomic export to disk & reload
+    let tmp = std::env::temp_dir().join(format!(
+        "nsh-replay-zst-test-{}.nshrec.zst",
+        std::process::id()
+    ));
+    let written = SessionRecorder::export_zst_atomic(&trace, &tmp).expect("export zst atomic");
+    let raw = std::fs::read(&tmp).expect("read exported zst");
+    assert_eq!(raw.len(), written);
+    let (reloaded, _, _) =
+        decode_nshrec_zst(&raw, ImportLimits::default()).expect("reload exported zst");
+    assert_eq!(reloaded, trace);
+    let _ = std::fs::remove_file(&tmp);
+}
+
+#[test]
+fn pointer_trail_throttling_and_mask_subtree_zero_leak() {
+    let clock = Arc::new(ManualClock::new(0));
+    let recorder = SessionRecorder::start_with_clock(RecorderConfig::default(), clock.clone());
+    let sink = ObservingMountSink::new(NoopMountSink::default(), recorder.clone())
+        .with_auto_applied(true);
+
+    let mut core = Core::new(ApproxTextEngine, size_pt(390.0, 844.0));
+    // Sensitive MaskSubtree box at (20, 200, 240, 100)
+    core.apply(CoreOp::Create {
+        id: 40,
+        tag: Tag::View,
+    })
+    .unwrap();
+    core.apply(CoreOp::SetProp {
+        id: 40,
+        prop: Prop::TestId(Some(Arc::from("nsh-replay:mask-subtree"))),
+    })
+    .unwrap();
+    set_style(
+        &mut core,
+        40,
+        &[
+            ("position", StyleValue::Str("absolute")),
+            ("left", StyleValue::Number(20.0)),
+            ("top", StyleValue::Number(200.0)),
+            ("width", StyleValue::Number(240.0)),
+            ("height", StyleValue::Number(100.0)),
+        ],
+    );
+    core.apply(CoreOp::Insert {
+        parent: ROOT_ID,
+        child: 40,
+        before: None,
+    })
+    .unwrap();
+    core.apply(CoreOp::Create {
+        id: 41,
+        tag: Tag::View,
+    })
+    .unwrap();
+    core.apply(CoreOp::Insert {
+        parent: 40,
+        child: 41,
+        before: None,
+    })
+    .unwrap();
+    sink.submit(core.commit().unwrap());
+
+    // Safe move outside sensitive box -> recorded
+    clock.set_us(100_000);
+    assert!(recorder.record_pointer(50.0, 80.0, PointerPhase::Move, Some(ROOT_ID)));
+
+    // Too fast (10 ms later, < 33.3 ms) -> throttled!
+    clock.set_us(110_000);
+    assert!(!recorder.record_pointer(60.0, 90.0, PointerPhase::Move, Some(ROOT_ID)));
+
+    // 40 ms later -> recorded
+    clock.set_us(140_000);
+    assert!(recorder.record_pointer(75.0, 120.0, PointerPhase::Move, Some(ROOT_ID)));
+
+    // Continuous Move inside MaskSubtree (by inner target AND by geometric coords) -> DROPPED!
+    clock.set_us(200_000);
+    assert!(!recorder.record_pointer(88.7, 234.3, PointerPhase::Move, Some(41)));
+    clock.set_us(260_000);
+    assert!(!recorder.record_pointer(144.2, 261.9, PointerPhase::Move, None));
+    clock.set_us(320_000);
+    assert!(!recorder.record_pointer(150.5, 255.5, PointerPhase::Scroll, Some(40)));
+
+    // Discrete Down inside MaskSubtree -> snaps to outer box center (140, 250) with masked=true
+    clock.set_us(380_000);
+    assert!(recorder.record_pointer(88.7, 234.3, PointerPhase::Down, Some(41)));
+
+    let trace = recorder.finish().unwrap();
+    let json = serde_json::to_string(&trace).unwrap();
+    assert!(!json.contains("88.7"));
+    assert!(!json.contains("234.3"));
+    assert!(!json.contains("144.2"));
+    assert!(!json.contains("261.9"));
+    assert!(!json.contains("150.5"));
+
+    let pointers: Vec<_> = trace
+        .events
+        .iter()
+        .filter_map(|e| match e.payload {
+            EventPayload::Pointer {
+                x,
+                y,
+                phase,
+                target,
+                masked,
+            } => Some((x, y, phase, target, masked)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pointers.len(), 3);
+    assert_eq!(pointers[0], (50.0, 80.0, PointerPhase::Move, Some(ROOT_ID), false));
+    assert_eq!(pointers[1], (75.0, 120.0, PointerPhase::Move, Some(ROOT_ID), false));
+    assert_eq!(pointers[2], (140.0, 250.0, PointerPhase::Down, Some(40), true));
 }

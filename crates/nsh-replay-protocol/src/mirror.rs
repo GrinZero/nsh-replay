@@ -90,7 +90,9 @@ impl MirrorReducer {
                     root.last_change_seq = seq;
                 }
             }
-            EventPayload::Tap { .. } | EventPayload::Mark { .. } => {}
+            EventPayload::Tap { .. }
+            | EventPayload::Pointer { .. }
+            | EventPayload::Mark { .. } => {}
             EventPayload::Checkpoint { .. } | EventPayload::Gap { .. } => unreachable!(),
         }
     }

@@ -3,6 +3,8 @@ name = "nsh-replay-protocol"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 crc32fast.workspace = true

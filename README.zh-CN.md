@@ -41,17 +41,46 @@ cargo run -p nsh-replay-demo -- --convert real-macos-demo.nshrec.json real-macos
 
 在 [`nsh-replay.html`](nsh-replay.html) 顶栏点击 **导出独立 HTML**，可将当前加载的脱敏会话打包为可独立双击离线播放的单文件 `.replay.html`，产物同样遵守零外网 CSP 且不泄露任何敏感数据。
 
-## Zstd 压缩与随机 Seek 实测
+## 性能基准（压缩、随机 Seek 与 5 分钟 Release 高压压测）
 
-测试环境：Apple Silicon，`cargo run --release -p nsh-replay-demo`（Zstd level 3）与 `node --test web/tests/engine.test.mjs`：
+测试环境：**Apple M2 Max · macOS 26.6.2 · rustc 1.99.1 · Node.js v24.14.0**（`--release`，Zstd level 3）：
+
+### Zstd 压缩与随机 Seek 实测
+
+复现命令：`cargo run --release -p nsh-replay-demo` 与 `node --test web/tests/engine.test.mjs`：
 
 | 会话样例 | 事件数 | Pretty JSON | Compact JSON | `.nshrec.zst` (JSON+Zstd) | 相对 Pretty 压缩比 | Rust 编码 / 解码 | 浏览器纯 JS 解压 | MsgPack+Zstd（对照） |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `demo`（无头 `nsh-core`） | 63 | 59,478 B | 28,416 B | **4,801 B** | **12.39×** (-91.9%) | 0.76 ms / 2.17 ms | ~2.6 ms | 4,631 B (12.84×) |
-| `real-macos-demo`（真机 AppKit） | 40 | 221,757 B | 96,461 B | **8,843 B** | **25.08×** (-96.0%) | 0.78 ms / 3.40 ms | ~2.1 ms | 8,210 B (27.01×) |
+| `demo`（无头 `nsh-core`） | 63 | 59,478 B | 28,416 B | **4,806 B** | **12.38×** (-91.9%) | 0.54 ms / 1.29 ms | ~2.6 ms | 4,629 B (12.85×) |
+| `real-macos-demo`（真机 AppKit） | 40 | 221,757 B | 96,461 B | **8,855 B** | **25.04×** (-96.0%) | 0.53 ms / 2.30 ms | ~2.1 ms | 8,203 B (27.03×) |
 
 - **为什么默认 JSON + Zstd**：体积已经达到 MessagePack + Zstd 的 ~96%，同时离线浏览器端直接复用零依赖原生 `JSON.parse`，仅内联 ~24 KiB 纯 JS RFC 8878 Zstd 解码器即可 0 外网瞬时解包。
-- **随机 Seek 精度与耗时**：100 次确定性随机 Seek 与正向顺序回放 **100/100 完全一致**，基于检查点索引实测 **p50 = 0.016 ms**、**p95 = 0.028 ms**、**max = 0.115 ms**。
+- **随机 Seek 精度与耗时**：100 次确定性随机 Seek 与正向顺序回放 **100/100 完全一致**，基于检查点索引实测 **p50 = 0.015 ms**、**p95 = 0.027 ms**、**max = 0.157 ms**。
+
+### 5 分钟 Release 高压性能压测
+
+复现命令：`cargo run --release -p nsh-replay-demo --bin nsh-replay-bench`（内存口径：通过自定义 Rust `#[global_allocator]` 精确统计相对录制前基线的活跃堆增量与瞬时峰值）：
+
+#### 1. 热路径单批录制耗时（`ObservingMountSink` 同步脱敏入队）
+
+| 负载场景 | 样本规模 | p50 | p95 | p99 | max | 预算对照 |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
+| 常规流式小批 | 2,000 批（5–7 items/批，均值 5.7） | **0.003 ms** (2.8 µs) | **0.004 ms** (4.4 µs) | **0.007 ms** (7.0 µs) | 0.023 ms (22.8 µs) | `p95 <= 0.500 ms`（**PASS**） |
+| 500 节点一次性挂载 | 30 轮（500 创建节点 / 2,169 items/批） | **0.747 ms** | **1.524 ms** | — | 3.274 ms | 0 `gap` |
+
+#### 2. 5 分钟持续高压会话模拟
+
+模拟 **360 秒**逻辑时间（10 Hz 真实 `nsh-core` 流式回复提交 + 30 Hz 连续滚动 + 15 Hz 指针轨迹 + 周期点击/输入/业务标记/键盘视口切换 + 15 秒周期 Checkpoint），灌入默认 **5 分钟 / 16 MiB** 环形缓冲（`queue_capacity = 512`），最终稳态保留完整 **299.98 秒**滑动窗口：
+
+| 指标维度 | `--release` 实测结果 | 说明 / 预算对照 |
+| :--- | :--- | :--- |
+| 会话完整性与淘汰 | 提交批次 **3,673** · 保留事件 **19,469** | 触发 Checkpoint 共 24 次（保留 20 / 环形淘汰 **4** 次），意外 `gap` = **0**，隐私金丝雀 0 泄漏 |
+| 录制稳态常驻堆增量 | **12.41 MiB**（录制期峰值 12.48 MiB） | 精确 Rust 堆增量；预算 `<= 16.00 MiB`（**PASS**；经枚举装箱与 `VecDeque` 环形缓冲从 18.89 MiB 优化） |
+| 导出瞬时峰值堆增量 | **12.58 MiB**（`finish()` + `.nshrec.zst` 编码） | 经零拷贝 `into_trace()` 与流式 CRC32/Zstd 从 51.09 MiB 优化 **-75.4%** |
+| 5 分钟导出体积 | Compact JSON **9.80 MiB** (10,271,903 B) → `.nshrec.zst` **452.92 KiB** (463,788 B) | Zstd level 3 压缩比 **22.15×**（**-95.5%**） |
+| 导出与解码校验耗时 | Compact JSON 17.93 ms · `.nshrec.zst` 编码 **23.80 ms** · 解码+校验 **109.95 ms** | `finish()` 校验和计算与装配：98.25 ms |
+
+> **诚实边界说明**：以上压测为**离线合成高频负载**（由真实 `nsh_core::Core` + `ObservingMountSink` + `ManualClock` 在桌面端 Apple Silicon 上驱动），用于量化录制热路径开销、16 MiB 内存上限、环形缓冲淘汰与归档编解码吞吐，**不代表真机 iOS/macOS 渲染管线的端到端 FrameTime 或 GPU 合成耗时**。
 
 ## 隐私脱敏与三态证据原则
 
@@ -81,4 +110,5 @@ cargo run -p nsh-replay-demo -- --convert real-macos-demo.nshrec.json real-macos
 
 ## 开源协议
 
-**待定（TBD）** — 开源协议（如 Apache-2.0 / MIT / AGPL-3.0）与公开仓库归属将在正式公开发布前由维护者最终确认。
+基于 [MIT License](LICENSE) 开源 — Copyright (c) 2026 GrinZero。
+官方公开仓库：[https://github.com/GrinZero/nsh-replay](https://github.com/GrinZero/nsh-replay)。

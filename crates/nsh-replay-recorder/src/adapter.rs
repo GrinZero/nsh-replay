@@ -10,11 +10,26 @@ use nsh_replay_protocol::{
 
 use crate::recorder::SessionRecorder;
 
+#[inline]
 fn color_to_hex(color: Color) -> Option<String> {
     if color.is_transparent() {
         return None;
     }
-    Some(format!("#{:08X}", color.0))
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let v = color.0;
+    let buf = [
+        b'#',
+        HEX[((v >> 28) & 0xF) as usize],
+        HEX[((v >> 24) & 0xF) as usize],
+        HEX[((v >> 20) & 0xF) as usize],
+        HEX[((v >> 16) & 0xF) as usize],
+        HEX[((v >> 12) & 0xF) as usize],
+        HEX[((v >> 8) & 0xF) as usize],
+        HEX[((v >> 4) & 0xF) as usize],
+        HEX[(v & 0xF) as usize],
+    ];
+    // SAFETY: `buf` consists exclusively of ASCII `#` and uppercase hex digits.
+    Some(unsafe { String::from_utf8_unchecked(buf.to_vec()) })
 }
 
 fn map_view_kind(kind: ViewKind) -> ViewKindTag {
@@ -66,12 +81,17 @@ impl Default for NodePrivacyEntry {
 pub struct MountTranslator {
     policy: PrivacyPolicy,
     nodes: HashMap<u32, NodePrivacyEntry>,
+    mask_subtree_roots: Vec<u32>,
     next_gen: u32,
 }
 
 impl MountTranslator {
     pub fn new(policy: PrivacyPolicy) -> Self {
         let mut nodes = HashMap::new();
+        let mut mask_subtree_roots = Vec::new();
+        if policy.default_level == PrivacyLevel::MaskSubtree {
+            mask_subtree_roots.push(ROOT_ID);
+        }
         nodes.insert(
             ROOT_ID,
             NodePrivacyEntry {
@@ -86,6 +106,7 @@ impl MountTranslator {
         Self {
             policy,
             nodes,
+            mask_subtree_roots,
             next_gen: 1,
         }
     }
@@ -96,6 +117,10 @@ impl MountTranslator {
 
     pub fn reset_for_new_epoch(&mut self) {
         self.nodes.clear();
+        self.mask_subtree_roots.clear();
+        if self.policy.default_level == PrivacyLevel::MaskSubtree {
+            self.mask_subtree_roots.push(ROOT_ID);
+        }
         self.nodes.insert(
             ROOT_ID,
             NodePrivacyEntry {
@@ -115,8 +140,19 @@ impl MountTranslator {
         }
     }
 
+    #[inline]
+    fn track_mask_subtree_root(&mut self, id: u32) {
+        if !self.mask_subtree_roots.contains(&id) {
+            self.mask_subtree_roots.push(id);
+        }
+    }
+
     /// Returns the nearest ancestor (excluding `id` itself) that has `MaskSubtree`, if any.
+    #[inline]
     fn masked_subtree_ancestor(&self, id: u32) -> Option<u32> {
+        if self.mask_subtree_roots.is_empty() {
+            return None;
+        }
         let mut cursor = self.nodes.get(&id).and_then(|e| e.parent);
         let mut hops = 0;
         while let Some(curr) = cursor {
@@ -143,38 +179,13 @@ impl MountTranslator {
             .get(&id)
             .map(|e| e.own_level)
             .unwrap_or(self.policy.default_level);
+        if own == PrivacyLevel::MaskSubtree {
+            return PrivacyLevel::MaskSubtree;
+        }
         if self.masked_subtree_ancestor(id).is_some() {
             return PrivacyLevel::MaskSubtree;
         }
-        let mut level = own;
-        let mut cursor = self.nodes.get(&id).and_then(|e| e.parent);
-        let mut hops = 0;
-        while let Some(curr) = cursor {
-            if hops > 128 {
-                break;
-            }
-            hops += 1;
-            if let Some(entry) = self.nodes.get(&curr) {
-                if entry.own_level == PrivacyLevel::MaskSubtree {
-                    return PrivacyLevel::MaskSubtree;
-                }
-                // MaskText only overrides SafeStatic if explicitly inherited from a MaskSubtree;
-                // a SafeStatic label inside a default-masked View container remains SafeStatic
-                // unless an ancestor explicitly escalates to MaskSubtree.
-                level = PrivacyLevel::inherit(
-                    if entry.own_level == PrivacyLevel::MaskSubtree {
-                        PrivacyLevel::MaskSubtree
-                    } else {
-                        PrivacyLevel::SafeStatic
-                    },
-                    level,
-                );
-                cursor = entry.parent;
-            } else {
-                break;
-            }
-        }
-        level
+        own
     }
 
     fn screen_box(&self, id: u32) -> Option<[f32; 4]> {
@@ -201,6 +212,9 @@ impl MountTranslator {
     }
 
     fn find_mask_subtree_hit(&self, x: f32, y: f32, target: Option<u32>) -> Option<(u32, [f32; 4])> {
+        if self.mask_subtree_roots.is_empty() {
+            return None;
+        }
         if let Some(tid) = target {
             if let Some(anc) = self.masked_subtree_ancestor(tid) {
                 if let Some(b) = self.screen_box(anc) {
@@ -216,14 +230,11 @@ impl MountTranslator {
             }
         }
 
-        // Also check geometric containment against all MaskSubtree roots so coordinate-only
-        // taps/pointers inside sensitive subtrees cannot leak fine positions.
-        for (&id, entry) in &self.nodes {
-            if entry.own_level == PrivacyLevel::MaskSubtree {
-                if let Some(b) = self.screen_box(id) {
-                    if x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3] {
-                        return Some((id, b));
-                    }
+        // Only scan tracked MaskSubtree roots rather than the entire node table.
+        for &id in &self.mask_subtree_roots {
+            if let Some(b) = self.screen_box(id) {
+                if x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3] {
+                    return Some((id, b));
                 }
             }
         }
@@ -261,13 +272,18 @@ impl MountTranslator {
         // First pass: capture privacy markers (`ViewProps.test_id` / `native_id`) and parent links
         // so that items in the same batch (e.g. Create -> Insert -> ViewProps -> Text) inherit
         // `MaskSubtree` / `SafeStatic` accurately before redaction.
+        let mut newly_masked: Vec<u32> = Vec::new();
         for item in &batch.items {
             match item {
                 MountItem::Create { id, .. } => {
+                    let default_level = self.policy.default_level;
                     self.nodes.entry(*id).or_insert_with(|| NodePrivacyEntry {
-                        own_level: self.policy.default_level,
+                        own_level: default_level,
                         ..Default::default()
                     });
+                    if default_level == PrivacyLevel::MaskSubtree {
+                        self.track_mask_subtree_root(*id);
+                    }
                 }
                 MountItem::Insert { parent, child, .. } => {
                     self.nodes.entry(*child).or_default().parent = Some(*parent);
@@ -278,10 +294,19 @@ impl MountTranslator {
                         .as_deref()
                         .or(props.native_id.as_deref());
                     let level = self.policy.resolve_marker(marker);
-                    let entry = self.nodes.entry(*id).or_default();
-                    // Escalation is sticky for MaskSubtree; explicit SafeStatic allowed if not masked.
-                    if entry.own_level != PrivacyLevel::MaskSubtree {
-                        entry.own_level = level;
+                    let escalated = {
+                        let entry = self.nodes.entry(*id).or_default();
+                        // Escalation is sticky for MaskSubtree; explicit SafeStatic allowed if not masked.
+                        if entry.own_level != PrivacyLevel::MaskSubtree {
+                            entry.own_level = level;
+                            level == PrivacyLevel::MaskSubtree
+                        } else {
+                            false
+                        }
+                    };
+                    if escalated {
+                        self.track_mask_subtree_root(*id);
+                        newly_masked.push(*id);
                     }
                 }
                 MountItem::Input { id, config } => {
@@ -379,7 +404,11 @@ impl MountTranslator {
                 }
                 MountItem::Delete { id } => {
                     let inside_masked = self.masked_subtree_ancestor(*id).is_some();
-                    self.nodes.remove(id);
+                    if let Some(removed) = self.nodes.remove(id) {
+                        if removed.own_level == PrivacyLevel::MaskSubtree {
+                            self.mask_subtree_roots.retain(|&m| m != *id);
+                        }
+                    }
                     if inside_masked {
                         skipped += 1;
                         continue;
@@ -512,7 +541,7 @@ impl MountTranslator {
                         display: redacted.display,
                         masked: redacted.masked,
                         char_len: redacted.char_len,
-                        style,
+                        style: style.map(Box::new),
                     });
                 }
                 MountItem::Input { id, config } => {
@@ -666,16 +695,21 @@ impl MountTranslator {
         }
 
         // Ensure any node that became MaskSubtree via ViewProps in this batch has its placeholder
-        // emitted if Create happened earlier.
-        for (&id, entry) in &mut self.nodes {
-            if entry.own_level == PrivacyLevel::MaskSubtree && !entry.redacted_placeholder_emitted {
-                entry.redacted_placeholder_emitted = true;
-                *placeholders.entry("mask_subtree".to_string()).or_insert(0) += 1;
-                ops.push(Op::Placeholder {
-                    id,
-                    control: "sensitive_subtree".to_string(),
-                    reason: "MaskSubtree policy stripped inner hierarchy and fine taps".to_string(),
-                });
+        // emitted if Create happened earlier (avoids scanning the entire node map on every batch).
+        for id in newly_masked {
+            if let Some(entry) = self.nodes.get_mut(&id) {
+                if entry.own_level == PrivacyLevel::MaskSubtree
+                    && !entry.redacted_placeholder_emitted
+                {
+                    entry.redacted_placeholder_emitted = true;
+                    *placeholders.entry("mask_subtree".to_string()).or_insert(0) += 1;
+                    ops.push(Op::Placeholder {
+                        id,
+                        control: "sensitive_subtree".to_string(),
+                        reason: "MaskSubtree policy stripped inner hierarchy and fine taps"
+                            .to_string(),
+                    });
+                }
             }
         }
 

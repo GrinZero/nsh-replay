@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::schema::{
     EventPayload, EventV2, FrameContentState, FrameFromState, InputMirrorState, MirrorNode,
     MirrorState, ModalMirrorState, NodeStyle, Op, PlaceholderInfo, ViewportState,
@@ -6,17 +8,27 @@ use crate::schema::{
 #[derive(Debug, Clone)]
 pub struct MirrorReducer {
     state: MirrorState,
+    applied_set: HashSet<u64>,
+    unapplied_set: HashSet<u64>,
 }
 
 impl MirrorReducer {
     pub fn new(root: u32, epoch: u32, viewport: ViewportState) -> Self {
         Self {
             state: MirrorState::new(root, epoch, viewport),
+            applied_set: HashSet::new(),
+            unapplied_set: HashSet::new(),
         }
     }
 
     pub fn from_state(state: MirrorState) -> Self {
-        Self { state }
+        let applied_set = state.applied_batches.iter().copied().collect();
+        let unapplied_set = state.unapplied_batches.iter().copied().collect();
+        Self {
+            state,
+            applied_set,
+            unapplied_set,
+        }
     }
 
     pub fn state(&self) -> &MirrorState {
@@ -29,7 +41,9 @@ impl MirrorReducer {
 
     pub fn apply_event(&mut self, event: &EventV2) {
         if let EventPayload::Checkpoint { state, .. } = &event.payload {
-            self.state = state.clone();
+            self.state = (**state).clone();
+            self.applied_set = self.state.applied_batches.iter().copied().collect();
+            self.unapplied_set = self.state.unapplied_batches.iter().copied().collect();
             return;
         }
 
@@ -46,6 +60,8 @@ impl MirrorReducer {
                 event.base.epoch,
                 self.state.viewport.clone(),
             );
+            self.applied_set.clear();
+            self.unapplied_set.clear();
         }
 
         if self.state.corrupted {
@@ -59,16 +75,16 @@ impl MirrorReducer {
                 for op in ops {
                     self.apply_op(op, seq, *batch);
                 }
-                if !self.state.unapplied_batches.contains(batch)
-                    && !self.state.applied_batches.contains(batch)
-                {
+                if !self.applied_set.contains(batch) && self.unapplied_set.insert(*batch) {
                     self.state.unapplied_batches.push(*batch);
                 }
             }
             EventPayload::Applied { batches } => {
                 for &b in batches {
-                    self.state.unapplied_batches.retain(|&u| u != b);
-                    if !self.state.applied_batches.contains(&b) {
+                    if self.unapplied_set.remove(&b) {
+                        self.state.unapplied_batches.retain(|&u| u != b);
+                    }
+                    if self.applied_set.insert(b) {
                         self.state.applied_batches.push(b);
                     }
                 }
@@ -288,7 +304,7 @@ impl MirrorReducer {
                     node.text = Some(display.clone());
                     node.text_masked = *masked;
                     node.text_char_len = *char_len;
-                    node.text_style = style.clone();
+                    node.text_style = style.as_deref().cloned();
                     node.last_change_seq = seq;
                     node.last_change_batch = Some(batch);
                 }

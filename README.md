@@ -41,17 +41,46 @@ cargo run -p nsh-replay-demo -- --convert real-macos-demo.nshrec.json real-macos
 
 Inside [`nsh-replay.html`](nsh-replay.html), use **导出独立 HTML** (Export Standalone HTML) in the top bar to package the currently loaded redacted session into a standalone `.replay.html` file that anyone can double-click and inspect offline.
 
-## Compression & Seek Benchmarks
+## Benchmarks (Compression, Seek & 5-Minute Release Stress)
 
-Measured on Apple Silicon (`cargo run --release -p nsh-replay-demo`, Zstd level 3, and `node --test web/tests/engine.test.mjs`):
+Measured on **Apple M2 Max · macOS 26.6.2 · rustc 1.99.1 · Node.js v24.14.0** (`--release`, Zstd level 3):
+
+### Archive Compression & Random Seek
+
+Reproduce with `cargo run --release -p nsh-replay-demo` and `node --test web/tests/engine.test.mjs`:
 
 | Session | Events | Pretty JSON | Compact JSON | `.nshrec.zst` (JSON+Zstd) | Ratio vs. Pretty | Rust Enc / Dec | Browser JS Decode | MsgPack+Zstd (ref) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `demo` (headless `nsh-core`) | 63 | 59,478 B | 28,416 B | **4,801 B** | **12.39×** (-91.9%) | 0.76 ms / 2.17 ms | ~2.6 ms | 4,631 B (12.84×) |
-| `real-macos-demo` (AppKit) | 40 | 221,757 B | 96,461 B | **8,843 B** | **25.08×** (-96.0%) | 0.78 ms / 3.40 ms | ~2.1 ms | 8,210 B (27.01×) |
+| `demo` (headless `nsh-core`) | 63 | 59,478 B | 28,416 B | **4,806 B** | **12.38×** (-91.9%) | 0.54 ms / 1.29 ms | ~2.6 ms | 4,629 B (12.85×) |
+| `real-macos-demo` (AppKit) | 40 | 221,757 B | 96,461 B | **8,855 B** | **25.04×** (-96.0%) | 0.53 ms / 2.30 ms | ~2.1 ms | 8,203 B (27.03×) |
 
 - **Format choice**: JSON+Zstd achieves ~96% of MessagePack+Zstd compression while keeping zero-dependency native `JSON.parse` inside the offline browser player (with vendored pure-JS RFC 8878 Zstd decompression, ~24 KiB, 0 CDN calls).
-- **Random Seek accuracy & speed**: 100/100 deterministic random seeks match forward playback identically with **p50 = 0.016 ms**, **p95 = 0.028 ms**, **max = 0.115 ms** (checkpoint-indexed replay).
+- **Random Seek accuracy & speed**: 100/100 deterministic random seeks match forward playback identically with **p50 = 0.015 ms**, **p95 = 0.027 ms**, **max = 0.157 ms** (checkpoint-indexed replay).
+
+### 5-Minute Release Stress Benchmark
+
+Reproduce with `cargo run --release -p nsh-replay-demo --bin nsh-replay-bench` (memory measured via a custom Rust `#[global_allocator]` tracking exact live and peak heap delta above the pre-recorder baseline):
+
+#### 1. Hot-Path Batch Recording (`ObservingMountSink` Synchronous Redaction + Enqueue)
+
+| Workload | Batches / Size | p50 | p95 | p99 | max | Budget |
+| :--- | :--- | ---: | ---: | ---: | ---: | :--- |
+| Streaming small batches | 2,000 batches (5–7 items/batch, avg 5.7) | **0.003 ms** (2.8 µs) | **0.004 ms** (4.4 µs) | **0.007 ms** (7.0 µs) | 0.023 ms (22.8 µs) | `p95 <= 0.500 ms` (**PASS**) |
+| 500-node mount burst | 30 rounds (500 created nodes / 2,169 items) | **0.747 ms** | **1.524 ms** | — | 3.274 ms | 0 gaps |
+
+#### 2. Continuous 5-Minute High-Pressure Session
+
+Simulates **360 s** of logical time (10 Hz streaming `nsh-core` commits + 30 Hz continuous scroll + 15 Hz pointer trails + periodic taps/inputs/marks/viewport toggles + 15 s checkpoints) feeding the default **5-minute / 16 MiB** ring buffer (`queue_capacity = 512`), retaining a full **299.98 s** sliding window:
+
+| Metric | Measured (`--release`) | Notes / Budget |
+| :--- | :--- | :--- |
+| Session counts | **3,673** committed batches · **19,469** retained events | 24 checkpoints emitted (20 retained, **4** ring-evicted), **0** unexpected `gap`s, 0 privacy leaks |
+| Recording steady resident heap | **12.41 MiB** (recording peak: 12.48 MiB) | Exact Rust heap delta; budget `<= 16.00 MiB` (**PASS**, reduced from 18.89 MiB via enum boxing & `VecDeque` ring) |
+| Export transient peak heap | **12.58 MiB** (`finish()` + `.nshrec.zst` encode) | Reduced **-75.4%** from 51.09 MiB via zero-copy `into_trace()` + streaming CRC32/Zstd |
+| Export size (5-min window) | Compact JSON **9.80 MiB** (10,271,903 B) → `.nshrec.zst` **452.92 KiB** (463,788 B) | **22.15×** compression (**-95.5%**) at Zstd level 3 |
+| Export & decode latency | Compact JSON 17.93 ms · `.nshrec.zst` encode **23.80 ms** · decode + validate **109.95 ms** | `finish()` checksums + trace assembly: 98.25 ms |
+
+> **Honest benchmark boundary**: These figures come from an **offline synthetic high-frequency workload** driven by real `nsh_core::Core` + `ObservingMountSink` + `ManualClock` on desktop Apple Silicon. They verify recorder hot-path cost, ring-buffer memory ceiling, eviction, and archive codec throughput—not end-to-end native iOS/macOS rendering `FrameTime` or GPU compositing latency.
 
 ## Privacy & Three-State Evidence Guarantees
 
@@ -81,4 +110,5 @@ Repository layout, test suites, CI consistency rules, and macOS patch maintenanc
 
 ## License
 
-**TBD** — Open-source license (e.g. Apache-2.0 / MIT / AGPL-3.0) and canonical public repository ownership are pending maintainer sign-off prior to public release.
+Licensed under the [MIT License](LICENSE) — Copyright (c) 2026 GrinZero.
+Canonical repository: [https://github.com/GrinZero/nsh-replay](https://github.com/GrinZero/nsh-replay).

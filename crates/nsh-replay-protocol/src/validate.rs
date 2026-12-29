@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 use crate::schema::{
-    EventPayload, MirrorState, Op, PROTOCOL_MAJOR, TraceFileV2, compute_fnv1a64, format_checksum,
+    EventPayload, Fnv1a64Writer, MirrorState, Op, PROTOCOL_MAJOR, TraceFileV2, format_checksum,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -181,9 +181,13 @@ pub fn validate_trace_file(
         });
     }
 
-    let serialized_events = serde_json::to_vec(&trace.events)
+    let mut hasher_buf = std::io::BufWriter::with_capacity(16 * 1024, Fnv1a64Writer::new());
+    serde_json::to_writer(&mut hasher_buf, &trace.events)
         .map_err(|e| ValidationError::TruncatedOrInvalidJson(e.to_string()))?;
-    let actual_checksum = format_checksum(compute_fnv1a64(&serialized_events));
+    let hasher = hasher_buf
+        .into_inner()
+        .map_err(|e| ValidationError::TruncatedOrInvalidJson(e.to_string()))?;
+    let actual_checksum = format_checksum(hasher.finish());
     if actual_checksum != trace.integrity.events_checksum {
         return Err(ValidationError::ChecksumMismatch {
             expected: trace.integrity.events_checksum.clone(),
@@ -224,9 +228,11 @@ pub fn validate_trace_file(
 
         match &ev.payload {
             EventPayload::Commit { ops, .. } => {
+                let mut topology_changed = false;
                 for op in ops {
                     match op {
                         Op::Create { id, .. } => {
+                            topology_changed = true;
                             if parents.contains_key(id) {
                                 return Err(ValidationError::DuplicateActiveNode { id: *id, seq });
                             }
@@ -241,17 +247,20 @@ pub fn validate_trace_file(
                             max_nodes_seen = max_nodes_seen.max(parents.len());
                         }
                         Op::Insert { parent, child, .. } => {
+                            topology_changed = true;
                             if parent == child {
                                 return Err(ValidationError::CycleDetected { id: *child, seq });
                             }
                             parents.insert(*child, Some(*parent));
                         }
                         Op::Remove { id } => {
+                            topology_changed = true;
                             if let Some(p) = parents.get_mut(id) {
                                 *p = None;
                             }
                         }
                         Op::Delete { id } => {
+                            topology_changed = true;
                             parents.remove(id);
                             for p in parents.values_mut() {
                                 if *p == Some(*id) {
@@ -327,8 +336,10 @@ pub fn validate_trace_file(
                         | Op::Placeholder { .. } => {}
                     }
                 }
-                let depth = validate_tree_structure(&parents, limits.max_tree_depth, seq)?;
-                max_depth_seen = max_depth_seen.max(depth);
+                if topology_changed {
+                    let depth = validate_tree_structure(&parents, limits.max_tree_depth, seq)?;
+                    max_depth_seen = max_depth_seen.max(depth);
+                }
             }
             EventPayload::Tap { x, y, .. } | EventPayload::Pointer { x, y, .. } => {
                 check_coord(*x, limits.max_coord_abs, seq)?;

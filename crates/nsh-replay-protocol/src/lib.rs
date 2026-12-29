@@ -15,9 +15,9 @@ pub use privacy::{
     redact_pointer_coords, redact_tap_coords,
 };
 pub use schema::{
-    BaseEvent, CoverageReport, EventPayload, EventV2, GapCode, IntegrityReport, IntegrityStatus,
-    MarkCode, MarkNamespace, MarkDictEntry, MirrorNode, MirrorState, NodeStyle, Op,
-    PROTOCOL_MAJOR, PROTOCOL_MINOR, PROTOCOL_VERSION, PointerPhase, SegmentChecksum,
+    BaseEvent, CoverageReport, EventPayload, EventV2, Fnv1a64Writer, GapCode, IntegrityReport,
+    IntegrityStatus, MarkCode, MarkDictEntry, MarkNamespace, MirrorNode, MirrorState, NodeStyle,
+    Op, PROTOCOL_MAJOR, PROTOCOL_MINOR, PROTOCOL_VERSION, PointerPhase, SegmentChecksum,
     TextStyleMeta, TimeRange, TraceFileV2, ViewKindTag, ViewportState, compute_fnv1a64,
     default_mark_dictionary,
 };

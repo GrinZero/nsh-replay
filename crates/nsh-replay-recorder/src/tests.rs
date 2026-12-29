@@ -267,7 +267,7 @@ fn a02_reverse_seek_after_delete_matches_forward_playback() {
             let EventPayload::Checkpoint { state, .. } = &trace.events[idx].payload else {
                 unreachable!()
             };
-            let mut r = MirrorReducer::from_state(state.clone());
+            let mut r = MirrorReducer::from_state((**state).clone());
             for ev in &trace.events[(idx + 1)..=before_delete_idx] {
                 r.apply_event(ev);
             }

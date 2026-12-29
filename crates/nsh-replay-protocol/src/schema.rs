@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io;
+use std::mem::size_of;
 
 use serde::{Deserialize, Deserializer, Serialize, de};
 
@@ -11,12 +13,63 @@ pub const PROTOCOL_VERSION: &str = "2.0";
 
 /// Stable 64-bit FNV-1a checksum used for segment and payload truncation detection.
 pub fn compute_fnv1a64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        hash ^= b as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    let mut hasher = Fnv1a64Writer::new();
+    let _ = io::Write::write_all(&mut hasher, bytes);
+    hasher.finish()
+}
+
+/// Zero-allocation streaming `std::io::Write` sink that computes FNV-1a64 and byte count on the fly.
+#[derive(Debug, Clone)]
+pub struct Fnv1a64Writer {
+    hash: u64,
+    bytes_written: usize,
+}
+
+impl Fnv1a64Writer {
+    pub const fn new() -> Self {
+        Self {
+            hash: 0xcbf2_9ce4_8422_2325,
+            bytes_written: 0,
+        }
     }
-    hash
+
+    pub const fn finish(&self) -> u64 {
+        self.hash
+    }
+
+    pub const fn bytes_written(&self) -> usize {
+        self.bytes_written
+    }
+
+    pub fn reset(&mut self) {
+        self.hash = 0xcbf2_9ce4_8422_2325;
+        self.bytes_written = 0;
+    }
+}
+
+impl Default for Fnv1a64Writer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl io::Write for Fnv1a64Writer {
+    #[inline]
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut h = self.hash;
+        for &b in buf {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        self.hash = h;
+        self.bytes_written += buf.len();
+        Ok(buf.len())
+    }
+
+    #[inline]
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 pub fn format_checksum(hash: u64) -> String {
@@ -295,7 +348,7 @@ pub enum EventPayload {
         request: Option<u32>,
     },
     Checkpoint {
-        state: MirrorState,
+        state: Box<MirrorState>,
         #[serde(rename = "throughSeq")]
         through_seq: u64,
     },
@@ -375,7 +428,7 @@ pub enum Op {
         masked: bool,
         char_len: usize,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        style: Option<TextStyleMeta>,
+        style: Option<Box<TextStyleMeta>>,
     },
     Input {
         id: u32,
@@ -627,5 +680,100 @@ impl MirrorState {
             next_gen: 1,
             corrupted: false,
         }
+    }
+
+    /// Fast, allocation-free estimate of heap memory retained by this `MirrorState`.
+    pub fn approx_heap_bytes(&self) -> usize {
+        let mut total = size_of::<MirrorState>()
+            + self.tree_order.capacity() * size_of::<u32>()
+            + self.unapplied_batches.capacity() * size_of::<u64>()
+            + self.applied_batches.capacity() * size_of::<u64>();
+        // BTreeMap node overhead (~64 bytes per entry + key/value)
+        total += self.nodes.len() * (size_of::<u32>() + size_of::<MirrorNode>() + 64);
+        for node in self.nodes.values() {
+            total += node.children.capacity() * size_of::<u32>();
+            if let Some(bg) = &node.style.bg {
+                total += bg.capacity();
+            }
+            if let Some(bc) = &node.style.border_color {
+                total += bc.capacity();
+            }
+            if let Some(t) = &node.text {
+                total += t.capacity();
+            }
+            if let Some(ts) = &node.text_style {
+                if let Some(c) = &ts.color {
+                    total += c.capacity();
+                }
+                if let Some(a) = &ts.text_align {
+                    total += a.capacity();
+                }
+            }
+            if let Some(ff) = &node.frame_from {
+                if let Some(s) = &ff.side {
+                    total += s.capacity();
+                }
+            }
+            if let Some(fc) = &node.frame_content {
+                total += fc.resize.capacity();
+            }
+            if let Some(m) = &node.modal_state {
+                total += m.animation.capacity() + m.presentation.capacity();
+            }
+            if let Some(p) = &node.placeholder {
+                total += p.control.capacity() + p.reason.capacity();
+            }
+        }
+        total
+    }
+}
+
+impl Op {
+    /// Fast, allocation-free estimate of heap bytes owned by this `Op` beyond its inline slot.
+    pub fn approx_extra_heap_bytes(&self) -> usize {
+        match self {
+            Op::TreeOrder { order } => order.capacity() * size_of::<u32>(),
+            Op::FrameFrom { side, .. } => side.as_ref().map_or(0, String::capacity),
+            Op::FrameContent { resize, .. } => resize.capacity(),
+            Op::Style {
+                bg, border_color, ..
+            } => {
+                bg.as_ref().map_or(0, String::capacity)
+                    + border_color.as_ref().map_or(0, String::capacity)
+            }
+            Op::Text { display, style, .. } => {
+                display.capacity()
+                    + style.as_ref().map_or(0, |ts| {
+                        size_of::<TextStyleMeta>()
+                            + ts.color.as_ref().map_or(0, String::capacity)
+                            + ts.text_align.as_ref().map_or(0, String::capacity)
+                    })
+            }
+            Op::Modal {
+                animation,
+                presentation,
+                ..
+            } => animation.capacity() + presentation.capacity(),
+            Op::Placeholder {
+                control, reason, ..
+            } => control.capacity() + reason.capacity(),
+            _ => 0,
+        }
+    }
+}
+
+impl EventV2 {
+    /// Fast, allocation-free estimate of total Rust memory (inline slot + owned heap) for this event.
+    pub fn approx_heap_bytes(&self) -> usize {
+        let extra = match &self.payload {
+            EventPayload::Commit { ops, .. } => {
+                ops.capacity() * size_of::<Op>()
+                    + ops.iter().map(Op::approx_extra_heap_bytes).sum::<usize>()
+            }
+            EventPayload::Applied { batches } => batches.capacity() * size_of::<u64>(),
+            EventPayload::Checkpoint { state, .. } => state.approx_heap_bytes(),
+            _ => 0,
+        };
+        size_of::<EventV2>() + extra
     }
 }

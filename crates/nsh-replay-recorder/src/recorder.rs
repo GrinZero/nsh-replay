@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::Write;
+use std::mem::size_of;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,11 +10,11 @@ use std::thread::{self, JoinHandle};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 use nsh_core::{MountBatch, ROOT_ID};
 use nsh_replay_protocol::{
-    BaseEvent, ContainerError, CoverageReport, DEFAULT_ZSTD_LEVEL, EventPayload, EventV2, GapCode,
-    IntegrityReport, IntegrityStatus, MarkCode, MarkNamespace, MirrorReducer, Op, PROTOCOL_MAJOR,
-    PROTOCOL_MINOR, PROTOCOL_VERSION, PointerPhase, PrivacyPolicy, SegmentChecksum, TimeRange,
-    TraceFileV2, ViewportState, compute_fnv1a64, default_mark_dictionary, encode_nshrec_zst,
-    schema::format_checksum,
+    BaseEvent, ContainerError, CoverageReport, DEFAULT_ZSTD_LEVEL, EventPayload, EventV2,
+    Fnv1a64Writer, GapCode, IntegrityReport, IntegrityStatus, MarkCode, MarkNamespace,
+    MirrorReducer, Op, PROTOCOL_MAJOR, PROTOCOL_MINOR, PROTOCOL_VERSION, PointerPhase,
+    PrivacyPolicy, SegmentChecksum, TimeRange, TraceFileV2, ViewportState, default_mark_dictionary,
+    encode_nshrec_zst, schema::format_checksum,
 };
 use thiserror::Error;
 
@@ -109,8 +110,9 @@ enum WriterCommand {
 struct WriterState {
     config: RecorderConfig,
     reducer: MirrorReducer,
-    events: Vec<EventV2>,
-    checkpoint_indices: Vec<usize>,
+    events: VecDeque<EventV2>,
+    event_bytes: VecDeque<usize>,
+    checkpoint_indices: VecDeque<usize>,
     seq: u64,
     last_logical_t_us: u64,
     last_checkpoint_t_us: u64,
@@ -141,8 +143,9 @@ impl WriterState {
         Self {
             config,
             reducer,
-            events: Vec::new(),
-            checkpoint_indices: Vec::new(),
+            events: VecDeque::new(),
+            event_bytes: VecDeque::new(),
+            checkpoint_indices: VecDeque::new(),
             seq: 0,
             last_logical_t_us: 0,
             last_checkpoint_t_us: 0,
@@ -192,9 +195,20 @@ impl WriterState {
     }
 
     fn push_event(&mut self, ev: EventV2) {
-        let est = serde_json::to_vec(&ev).map(|v| v.len()).unwrap_or(128);
+        let est = ev.approx_heap_bytes();
         self.approx_bytes += est;
-        self.events.push(ev);
+        self.event_bytes.push_back(est);
+        self.events.push_back(ev);
+    }
+
+    #[inline]
+    fn estimated_resident_bytes(&self) -> usize {
+        let slack_slots = self
+            .events
+            .capacity()
+            .saturating_sub(self.events.len())
+            * (size_of::<EventV2>() + size_of::<usize>());
+        self.approx_bytes + slack_slots + self.reducer.state().approx_heap_bytes()
     }
 
     fn maybe_emit_checkpoint(&mut self, logical_t: u64, epoch: u32) {
@@ -213,8 +227,7 @@ impl WriterState {
             return;
         }
 
-        let state = self.reducer.state().clone();
-        let state_bytes = serde_json::to_vec(&state).map(|v| v.len()).unwrap_or(0);
+        let state_bytes = self.reducer.state().approx_heap_bytes();
         if state_bytes > self.config.max_memory_bytes {
             self.stop_reason = Some(format!(
                 "single checkpoint ({state_bytes} bytes) exceeded budget ({} bytes)",
@@ -224,6 +237,7 @@ impl WriterState {
             return;
         }
 
+        let state = Box::new(self.reducer.state().clone());
         let through_seq = self.seq;
         self.seq += 1;
         let cp = EventV2 {
@@ -237,7 +251,7 @@ impl WriterState {
         };
         let idx = self.events.len();
         self.push_event(cp);
-        self.checkpoint_indices.push(idx);
+        self.checkpoint_indices.push_back(idx);
         self.first_batch_checkpointed = true;
         self.last_checkpoint_t_us = logical_t;
         self.batches_since_checkpoint = 0;
@@ -248,10 +262,11 @@ impl WriterState {
     fn enforce_ring_budget(&mut self, now_t_us: u64) {
         // Evict whole checkpoint intervals so the remaining head always starts from
         // a self-contained checkpoint when trimming by 5-minute window or 16 MiB memory cap.
+        let mut evicted_any = false;
         while self.checkpoint_indices.len() >= 2 {
-            let oldest_t = self.events.first().map(|e| e.base.t_us).unwrap_or(now_t_us);
+            let oldest_t = self.events.front().map(|e| e.base.t_us).unwrap_or(now_t_us);
             let over_time = now_t_us.saturating_sub(oldest_t) > self.config.max_duration_us;
-            let over_mem = self.approx_bytes > self.config.max_memory_bytes;
+            let over_mem = self.estimated_resident_bytes() > self.config.max_memory_bytes;
             if !over_time && !over_mem {
                 break;
             }
@@ -259,17 +274,25 @@ impl WriterState {
             if next_cp_idx == 0 || next_cp_idx >= self.events.len() {
                 break;
             }
-            let drained: Vec<EventV2> = self.events.drain(0..next_cp_idx).collect();
-            let freed: usize = drained
-                .iter()
-                .map(|e| serde_json::to_vec(e).map(|v| v.len()).unwrap_or(128))
-                .sum();
+            let mut freed = 0usize;
+            for _ in 0..next_cp_idx {
+                self.events.pop_front();
+                freed += self.event_bytes.pop_front().unwrap_or(0);
+            }
             self.approx_bytes = self.approx_bytes.saturating_sub(freed);
-            self.checkpoint_indices.remove(0);
+            self.checkpoint_indices.pop_front();
             for idx in &mut self.checkpoint_indices {
                 *idx -= next_cp_idx;
             }
             self.evicted_checkpoints += 1;
+            evicted_any = true;
+        }
+        if evicted_any {
+            let target_cap = self.events.len().saturating_add(1024);
+            if self.events.capacity() > target_cap.saturating_mul(2) {
+                self.events.shrink_to(target_cap);
+                self.event_bytes.shrink_to(target_cap);
+            }
         }
     }
 
@@ -343,27 +366,48 @@ impl WriterState {
         self.enforce_ring_budget(logical_t);
     }
 
-    fn build_trace(&self) -> TraceFileV2 {
-        let start_us = self.events.first().map(|e| e.base.t_us).unwrap_or(0);
-        let end_us = self.events.last().map(|e| e.base.t_us).unwrap_or(start_us);
+    fn snapshot_trace(&self) -> TraceFileV2 {
+        let events: Vec<EventV2> = self.events.iter().cloned().collect();
+        self.finalize_trace(events)
+    }
+
+    fn into_trace(mut self) -> TraceFileV2 {
+        self.event_bytes.clear();
+        self.event_bytes.shrink_to_fit();
+        self.checkpoint_indices.clear();
+        self.checkpoint_indices.shrink_to_fit();
+        let events: Vec<EventV2> = std::mem::take(&mut self.events).into();
+        self.finalize_trace(events)
+    }
+
+    fn finalize_trace(&self, events: Vec<EventV2>) -> TraceFileV2 {
+        let start_us = events.first().map(|e| e.base.t_us).unwrap_or(0);
+        let end_us = events.last().map(|e| e.base.t_us).unwrap_or(start_us);
         let duration_us = end_us.saturating_sub(start_us);
 
-        let serialized_events = serde_json::to_vec(&self.events).unwrap_or_default();
-        let events_checksum = format_checksum(compute_fnv1a64(&serialized_events));
+        // Zero-allocation streaming FNV-1a64 checksum across the full event stream (16 KiB buffered).
+        let mut full_buf = std::io::BufWriter::with_capacity(16 * 1024, Fnv1a64Writer::new());
+        let _ = serde_json::to_writer(&mut full_buf, &events);
+        let full_hasher = full_buf.into_inner().unwrap_or_default();
+        let events_checksum = format_checksum(full_hasher.finish());
 
-        // Build per-segment checksums (every 64 events) for truncation diagnostics.
-        let mut segment_checksums = Vec::new();
-        for chunk in self.events.chunks(64) {
+        // Build per-segment checksums (every 64 events) reusing a single small stack/heap buffer.
+        let mut segment_checksums = Vec::with_capacity(events.len().div_ceil(64));
+        let mut seg_buf = std::io::BufWriter::with_capacity(16 * 1024, Fnv1a64Writer::new());
+        for chunk in events.chunks(64) {
             if chunk.is_empty() {
                 continue;
             }
-            let bytes = serde_json::to_vec(chunk).unwrap_or_default();
+            seg_buf.get_mut().reset();
+            let _ = serde_json::to_writer(&mut seg_buf, chunk);
+            let _ = seg_buf.flush();
+            let seg_hasher = seg_buf.get_ref();
             segment_checksums.push(SegmentChecksum {
                 start_seq: chunk.first().unwrap().base.seq,
                 end_seq: chunk.last().unwrap().base.seq,
                 event_count: chunk.len(),
-                byte_len: bytes.len(),
-                fnv1a64: format_checksum(compute_fnv1a64(&bytes)),
+                byte_len: seg_hasher.bytes_written(),
+                fnv1a64: format_checksum(seg_hasher.finish()),
             });
         }
 
@@ -430,12 +474,12 @@ impl WriterState {
                 committed_batches: self.committed_batches,
                 applied_batches: self.applied_batches,
                 evicted_checkpoints: self.evicted_checkpoints,
-                event_count: self.events.len(),
+                event_count: events.len(),
                 events_checksum,
                 segment_checksums,
                 stop_reason: self.stop_reason.clone(),
             },
-            events: self.events.clone(),
+            events,
         }
     }
 }
@@ -923,7 +967,7 @@ fn writer_loop(
                 let t = state.last_logical_t_us;
                 let ep = state.current_epoch;
                 state.flush_reserved_overflow_gap(t, ep);
-                let _ = reply.send(state.build_trace());
+                let _ = reply.send(state.snapshot_trace());
             }
             WriterCommand::Discard => {
                 let cfg = state.config.clone();
@@ -935,7 +979,7 @@ fn writer_loop(
                 let t = state.last_logical_t_us;
                 let ep = state.current_epoch;
                 state.flush_reserved_overflow_gap(t, ep);
-                let _ = reply.send(state.build_trace());
+                let _ = reply.send(state.into_trace());
                 break;
             }
         }

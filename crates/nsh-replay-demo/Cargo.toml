@@ -1,8 +1,11 @@
 [package]
 name = "nsh-replay-demo"
+default-run = "nsh-replay-demo"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 nsh-core.workspace = true

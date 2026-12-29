@@ -1,6 +1,6 @@
 # Contributing to nsh-replay
 
-Thanks for your interest in contributing! This guide covers local development, repository layout, test verification, and maintaining the optional macOS observer patch.
+Thanks for your interest in contributing to [`GrinZero/nsh-replay`](https://github.com/GrinZero/nsh-replay) (MIT License)! This guide covers local development, repository layout, test verification, and maintaining the optional macOS observer patch.
 
 ## Prerequisites
 
@@ -16,7 +16,7 @@ nsh-replay/
 ├── crates/
 │   ├── nsh-replay-protocol/   # v2.0 schema, NSHR .nshrec.zst container, privacy policy, deterministic mirror & validator
 │   ├── nsh-replay-recorder/   # ObservingMountSink, bounded writer thread, gap/checkpoint/ring eviction, atomic JSON & Zstd export
-│   └── nsh-replay-demo/       # Real nsh-core::Core demo generator + .nshrec.json -> .nshrec.zst converter & benchmark CLI
+│   └── nsh-replay-demo/       # Real nsh-core::Core demo generator, .nshrec.zst converter & nsh-replay-bench stress CLI
 ├── examples/
 │   └── macos-demo/            # Real macOS native AppKit + QuickJS TSX demo app
 ├── patches/
@@ -45,6 +45,9 @@ cargo test --workspace
 
 # 2. Regenerate demo traces and verify JSON vs Zstd benchmarks
 cargo run -p nsh-replay-demo
+
+# 2b. (Optional) Run the 5-minute release stress benchmark (hot path, heap delta, ring eviction, Zstd)
+cargo run --release -p nsh-replay-demo --bin nsh-replay-bench
 
 # 3. Rebuild the 100% offline single-file player
 node web/build.mjs

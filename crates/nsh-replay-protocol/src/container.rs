@@ -143,47 +143,89 @@ pub fn encode_nshrec_zst(trace: &TraceFileV2, level: i32) -> Result<Vec<u8>, Con
 
 /// Encodes a `TraceFileV2` into the `.nshrec.zst` container with selectable inner encoding
 /// (`Json` default for zero-dependency browser replay; `MessagePack` for compact binary benchmarks).
+///
+/// Streams serialization directly through CRC32 + Zstd without materializing a full uncompressed
+/// intermediate buffer, minimizing export transient peak memory.
 pub fn encode_nshrec_zst_with_encoding(
     trace: &TraceFileV2,
     encoding: ContainerEncoding,
     level: i32,
 ) -> Result<Vec<u8>, ContainerError> {
-    let raw_payload = match encoding {
+    struct CrcTeeWriter<W: std::io::Write> {
+        inner: W,
+        hasher: crc32fast::Hasher,
+        bytes_written: usize,
+    }
+
+    impl<W: std::io::Write> std::io::Write for CrcTeeWriter<W> {
+        #[inline]
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let n = self.inner.write(buf)?;
+            self.hasher.update(&buf[..n]);
+            self.bytes_written += n;
+            Ok(n)
+        }
+
+        #[inline]
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.inner.flush()
+        }
+    }
+
+    // Reserve fixed 24-byte NSHR header up front; compressed Zstd stream appends right after it.
+    let mut out = Vec::with_capacity(NSHR_HEADER_LEN + 16 * 1024);
+    out.resize(NSHR_HEADER_LEN, 0);
+
+    let encoder = zstd::stream::Encoder::new(out, level)
+        .map_err(|e| ContainerError::Zstd(e.to_string()))?;
+    let tee = CrcTeeWriter {
+        inner: encoder,
+        hasher: crc32fast::Hasher::new(),
+        bytes_written: 0,
+    };
+    let mut buffered = std::io::BufWriter::with_capacity(64 * 1024, tee);
+
+    match encoding {
         ContainerEncoding::Json => {
-            serde_json::to_vec(trace).map_err(|e| ContainerError::Codec(e.to_string()))?
+            serde_json::to_writer(&mut buffered, trace)
+                .map_err(|e| ContainerError::Codec(e.to_string()))?;
         }
         ContainerEncoding::MessagePack => {
-            rmp_serde::to_vec_named(trace).map_err(|e| ContainerError::Codec(e.to_string()))?
+            rmp_serde::encode::write_named(&mut buffered, trace)
+                .map_err(|e| ContainerError::Codec(e.to_string()))?;
         }
-    };
+    }
 
-    let uncompressed_len = u32::try_from(raw_payload.len()).map_err(|_| {
-        ContainerError::PayloadTooLarge {
-            actual: raw_payload.len(),
-            limit: u32::MAX as usize,
-        }
-    })?;
-    let crc32 = crc32fast::hash(&raw_payload);
-    let compressed =
-        zstd::bulk::compress(&raw_payload, level).map_err(|e| ContainerError::Zstd(e.to_string()))?;
-    let compressed_len = u32::try_from(compressed.len()).map_err(|_| {
-        ContainerError::PayloadTooLarge {
-            actual: compressed.len(),
-            limit: u32::MAX as usize,
-        }
-    })?;
+    let tee = buffered
+        .into_inner()
+        .map_err(|e| ContainerError::Zstd(e.to_string()))?;
+    let raw_len = tee.bytes_written;
+    let crc32 = tee.hasher.finalize();
+    let mut out = tee
+        .inner
+        .finish()
+        .map_err(|e| ContainerError::Zstd(e.to_string()))?;
 
-    let mut out = Vec::with_capacity(NSHR_HEADER_LEN + compressed.len());
-    out.extend_from_slice(&NSHR_MAGIC);
-    out.extend_from_slice(&(PROTOCOL_MAJOR as u16).to_le_bytes());
-    out.extend_from_slice(&(PROTOCOL_MINOR as u16).to_le_bytes());
-    out.push(encoding as u8);
-    out.push(ContainerCompression::Zstd as u8);
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&uncompressed_len.to_le_bytes());
-    out.extend_from_slice(&compressed_len.to_le_bytes());
-    out.extend_from_slice(&crc32.to_le_bytes());
-    out.extend_from_slice(&compressed);
+    let compressed_size = out.len() - NSHR_HEADER_LEN;
+    let uncompressed_len = u32::try_from(raw_len).map_err(|_| ContainerError::PayloadTooLarge {
+        actual: raw_len,
+        limit: u32::MAX as usize,
+    })?;
+    let compressed_len =
+        u32::try_from(compressed_size).map_err(|_| ContainerError::PayloadTooLarge {
+            actual: compressed_size,
+            limit: u32::MAX as usize,
+        })?;
+
+    out[0..4].copy_from_slice(&NSHR_MAGIC);
+    out[4..6].copy_from_slice(&(PROTOCOL_MAJOR as u16).to_le_bytes());
+    out[6..8].copy_from_slice(&(PROTOCOL_MINOR as u16).to_le_bytes());
+    out[8] = encoding as u8;
+    out[9] = ContainerCompression::Zstd as u8;
+    out[10..12].copy_from_slice(&0u16.to_le_bytes());
+    out[12..16].copy_from_slice(&uncompressed_len.to_le_bytes());
+    out[16..20].copy_from_slice(&compressed_len.to_le_bytes());
+    out[20..24].copy_from_slice(&crc32.to_le_bytes());
     Ok(out)
 }
 

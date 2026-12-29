@@ -2,11 +2,11 @@
 
 [English](README.md) · **简体中文**
 
-面向原生 [NSH](https://github.com/longbridge/nsh) 应用的**零宿主 Patch**、隐私优先、多窗口结构化会话回放工具（**协议 v3.0**），内置高压缩 `.nshrec.zst` 容器、L3 `nsh test --trace` 首层脱敏导入器与 100% 离线单文件 HTML 播放器。
+面向原生 [NSH](https://github.com/longbridge/nsh) 应用的**零宿主 Patch**、隐私优先、多窗口结构化会话回放工具（**项目 `v0.1.3`**，使用二进制容器 **`format_version = 3`**），内置高压缩 `.nshrec.zst` 容器、L3 `nsh test --trace` 首层脱敏导入器与 100% 离线单文件 HTML 播放器。
 
-`nsh-replay` v3.0 **彻底移除对 `longbridge/nsh` 源码补丁与 `.nsh-vendor` 的依赖**（0 行上游改动）。当用户反馈「点了发送没反应」或「流式回复掉到键盘下面」时，直接把本地脱敏记录还原为确定性多窗口回放，直观呈现**透明遮罩吞点击双证诊断**、**显式安全区/键盘遮挡线**、**密码框零长度脱敏**以及诚实的数据来源与证据等级徽章（`TSX L1` / `Native Probe L2` / `Dev Trace L3` / 只读 `Legacy v2`）。
+`nsh-replay` `v0.1.3` **彻底移除对 `longbridge/nsh` 源码补丁与 `.nsh-vendor` 的依赖**（0 行上游改动）。当用户反馈「点了发送没反应」或「流式回复掉到键盘下面」时，直接把本地脱敏记录还原为确定性多窗口回放，直观呈现**透明遮罩吞点击双证诊断**、**显式安全区/键盘遮挡线**、**密码框零长度脱敏**以及诚实的数据来源与证据等级徽章（`TSX L1` / `Native Probe L2` / `Dev Trace L3` / 只读 `Legacy v2`）。
 
-## 0-Patch v3.0 离线播放器实景预览
+## 0-Patch 离线播放器实景预览
 
 全部截图由真实无头 Chromium 离线打开 [`nsh-replay.html`](nsh-replay.html) 采集（强制 `default-src 'none'; connect-src 'none'`，0 外网请求）：
 
@@ -33,7 +33,7 @@
    - **Windows (`windows-uia` 特性槽位)**：预留后台独立 `COINIT_MULTITHREADED` MTA 线程按需建 `IUIAutomation`、拍完立刻 `Drop`（确保闲置期 `UiaClientsAreListening()` 恒为 `false`）。完整 Windows 端交接规范见 [`docs/WINDOWS_ADAPTER_CONTRACT.md`](docs/WINDOWS_ADAPTER_CONTRACT.md)。
 
 3. **L3 开发期与 CI `nsh test --trace` 流式脱敏导入器（`import-trace`）**：
-   - 严格解析 `nsh test --trace` 真实文本格式（`── <step>: <N> items` + 3 空格缩进），在解析首层即剥离步骤参数、`Text` 原文与长度、`InputValue` 明文与编辑计数 `count`，输出标注 `source = trace_model_l3` / `evidence = trace_model` 的 `.nshr` v3.0 文件。
+   - 严格解析 `nsh test --trace` 真实文本格式（`── <step>: <N> items` + 3 空格缩进），在解析首层即剥离步骤参数、`Text` 原文与长度、`InputValue` 明文与编辑计数 `count`，输出标注 `source = trace_model_l3` / `evidence = trace_model` 的 `.nshr`（`format_version = 3`）文件。
 
 ## 快速开始
 
@@ -48,27 +48,29 @@ cargo test --workspace
 node --test packages/nsh-replay/tests/*.test.mjs
 node --test web/tests/engine.test.mjs
 
-# 3. 生成 v3.0 多窗口诊断样本与 L3 trace 脱敏样本
+# 3. 生成多窗口诊断样本与 L3 trace 脱敏样本（format_version = 3）
 cargo run -p nsh-replay-demo
 
-# 4. 从 `nsh test --trace` 文本流首层脱敏导入为 v3.0 归档
+# 4. 从 `nsh test --trace` 文本流首层脱敏导入为 format_version = 3 归档
 cargo run -p nsh-replay-demo -- import-trace --target ios --nsh-rev 0.11.1 --input trace.txt --output failure.nshrec.zst
 
-# 5. 双击或命令打开 100% 离线单文件播放器（原生支持 v3、v2 只读兼容与本地 .trace 文本导入）
+# 5. 双击或命令打开 100% 离线单文件播放器（原生支持 format_version = 3、legacy v2 只读兼容与本地 .trace 文本导入）
 open nsh-replay.html
 ```
 
 零补丁 TSX 业务接入示例见 [`examples/zero-patch-chat/`](examples/zero-patch-chat/)。
 
-## 诚实的隐私边界与 v3.0 五大根治保证
+## 诚实的隐私边界与五大根治保证
 
-| 维度 | 协议 v3.0 保证 |
+> **版本说明**：项目 `nsh-replay` `v0.1.3` 使用二进制容器 `format_version = 3`（`.nshr` / `.nshrec.zst`，兼容只读升级 legacy `format_version = 2`）。
+
+| 维度 | 项目 `v0.1.3`（`format_version = 3`）保证 |
 | :--- | :--- |
-| **诚实界定隐私边界** | **生产态 SDK（L1/L2）**在采集入口即做结构化脱敏（内存环与导出文件不含用户明文或任意自由字符串）；**开发态 L3（`import-trace`）**输入端 stdout 含明文，由导入器在解析首层剥离后输出脱敏 v3 文件。 |
+| **诚实界定隐私边界** | **生产态 SDK（L1/L2）**在采集入口即做结构化脱敏（内存环与导出文件不含用户明文或任意自由字符串）；**开发态 L3（`import-trace`）**输入端 stdout 含明文，由导入器在解析首层剥离后输出脱敏 `format_version = 3` 文件。 |
 | **密码零长度泄漏** | `char_len: Option<u32>` 默认 `None`（序列化省略，**绝不用 `0` 代替**）；凡 `secure`/`masked`/`ime_composing`/`MaskSubtree` 在读长度前直接拦截，仅产出幂等 `{ redacted: true }` 并抑制逐键节奏，经 1 字节 vs 64 字节差分单测验证输出字节 100% 一致。 |
 | **多窗口一等公民 `surface_id`** | 节点注册、布局、触摸、滚动、Insets、原生快照、空间隐私索引与 `Keyframe` 全部按 `(surface_id, epoch, node_id, generation)` 分区隔离，校验器拒绝跨 surface 串树。 |
 | **运行期动态启停与首帧 Keyframe** | 摆脱启动期一次性 `needs_tree_order`；随时调用 `start_capture()` 递增 `epoch` 并从存活注册表立即合成自足首帧 `Keyframe`，配合有界环形缓冲区按整段淘汰旧段。 |
-| **诚实证据等级** | 生产 v3 不再伪造不可得的引擎 `MountBatch` commit→apply 延迟；逐事件明确标注来源（`tsx_l1` / `native_probe_l2` / `trace_model_l3` / `legacy_v2`）与证据级别。 |
+| **诚实证据等级** | 生产态 `format_version = 3` 不再伪造不可得的引擎 `MountBatch` commit→apply 延迟；逐事件明确标注来源（`tsx_l1` / `native_probe_l2` / `trace_model_l3` / `legacy_v2`）与证据级别。 |
 
 ## 诚实的三态 A / B / C 基准测试
 

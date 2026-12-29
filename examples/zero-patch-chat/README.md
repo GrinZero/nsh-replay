@@ -1,6 +1,6 @@
-# Zero-Patch Chat Example (`nsh-replay` v3.0)
+# Zero-Patch Chat Example (`nsh-replay` v0.1.3)
 
-This example demonstrates integrating `nsh-replay` v3.0 into an upstream NSH app with **0 lines patched in `longbridge/nsh`** and **no `.nsh-vendor` setup scripts**.
+This example demonstrates integrating `nsh-replay` v0.1.3 (binary container `format_version = 3`) into an upstream NSH app with **0 lines patched in `longbridge/nsh`** and **no `.nsh-vendor` setup scripts**.
 
 ## What It Demonstrates
 

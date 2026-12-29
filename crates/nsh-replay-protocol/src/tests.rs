@@ -24,7 +24,7 @@ fn build_v3_file(
         major: PROTOCOL_MAJOR,
         minor: PROTOCOL_MINOR,
         session_id: "sess_test_v3".to_string(),
-        app_version: "test 0.3.0".to_string(),
+        app_version: "test 0.1.3".to_string(),
         platform: "Test".to_string(),
         title: "Protocol Test".to_string(),
         legacy_v2_converted: false,

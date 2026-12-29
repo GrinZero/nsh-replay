@@ -1,4 +1,4 @@
-// Zero-Patch L1 Cross-Platform TSX SDK for NSH Replay v3.0.
+// Zero-Patch L1 Cross-Platform TSX SDK for nsh-replay v0.1.3 (binary container format_version = 3).
 // Works out of the box on macOS, iOS, Android, and Windows with 0 lines changed in NSH.
 
 export const PROTOCOL_VERSION = "3.0";

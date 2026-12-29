@@ -66,7 +66,7 @@ fn reg_node(
     }
 }
 
-/// Generates a rich multi-surface v3.0 session covering:
+/// Generates a rich multi-surface `format_version = 3` session covering:
 /// - Surface #1 (MainWindow 390x844): Super-LOOI chat, MaskSubtree vault, password input
 ///   (`REDACTED (no length)`), transparent overlay click-swallow (`target=#88` vs `#92` Send),
 ///   on-demand NativeProbeL2 snapshot corroboration, explicit `safe_area` + `keyboard` insets
@@ -116,12 +116,12 @@ fn run_v3_multi_surface_scenario(include_click_swallow_and_gap: bool) -> TraceFi
         } else {
             "sess_super_looi_v3_clean".to_string()
         },
-        app_version: "super-looi 0.10.0 (0-patch v3)".to_string(),
+        app_version: "super-looi 0.10.0 (0-patch)".to_string(),
         platform: "iOS 26.3 / macOS 26 (0-Patch TSX L1 + Native Probe L2)".to_string(),
         title: if include_click_swallow_and_gap {
-            "Super-LOOI v3.0 · 多窗口 / 透明遮罩吞点击 / 键盘遮挡 / 密码零长度".to_string()
+            "Super-LOOI · 多窗口 / 透明遮罩吞点击 / 键盘遮挡 / 密码零长度".to_string()
         } else {
-            "Super-LOOI v3.0 · 多窗口无缺口对照会话".to_string()
+            "Super-LOOI · 多窗口无缺口对照会话".to_string()
         },
         initial_surfaces: vec![SurfaceDescriptor {
             surface_id: 1,
@@ -890,7 +890,7 @@ fn write_and_verify(
         assert_eq!(header.major, 3);
 
         println!(
-            "[{label}] v3.0 OK | surfaces={} events={} gaps={} | JSON={} B -> .nshrec.zst={} B ({:.2}x) | enc={:.2}ms dec={:.2}ms",
+            "[{label}] format_version=3 OK | surfaces={} events={} gaps={} | JSON={} B -> .nshrec.zst={} B ({:.2}x) | enc={:.2}ms dec={:.2}ms",
             report.surface_count,
             report.event_count,
             report.gap_count,
@@ -902,7 +902,7 @@ fn write_and_verify(
         );
     } else {
         println!(
-            "[{label}] v3.0 OK | surfaces={} events={} gaps={} | JSON={} B",
+            "[{label}] format_version=3 OK | surfaces={} events={} gaps={} | JSON={} B",
             report.surface_count,
             report.event_count,
             report.gap_count,
@@ -1036,7 +1036,7 @@ fn main() {
             }
             "--help" | "-h" => {
                 println!("Usage:");
-                println!("  nsh-replay-demo                                     # Generate v3.0 demo fixtures");
+                println!("  nsh-replay-demo                                     # Generate format_version=3 demo fixtures");
                 println!("  nsh-replay-demo import-trace [--target ios] [--nsh-rev sha] [--input -|file] [--output out.nshrec.zst]");
                 println!("  nsh-replay-demo convert <in> <out>                  # Convert / upgrade v2 or v3 trace");
                 println!("  nsh-replay-demo validate <file>                     # Validate v3 or v2 trace");

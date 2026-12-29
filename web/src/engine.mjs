@@ -1,7 +1,8 @@
-// Pure offline replay engine for NSH Replay Protocol v3.0 (with read-only legacy v2 compatibility
+// Pure offline replay engine for nsh-replay v0.1.3 (binary container format_version = 3, with read-only legacy v2 compatibility
 // and L3 `nsh test --trace` first-layer redacting import).
 // Shared by the standalone browser player and Node.js acceptance test suite.
 
+export const PROJECT_VERSION = "0.1.3";
 export const PROTOCOL_MAJOR = 3;
 export const LEGACY_V2_MAJOR = 2;
 
@@ -1645,7 +1646,7 @@ export function buildDiagnosticSummary(engine, snapshot, selectedNodeId = null) 
   const startUs = engine.startUs;
   const nowStr = engine.isOrdinalOnly ? `step #${snapshot.index + 1}` : formatSec(snapshot.tUs, startUs);
   const parts = [];
-  parts.push(`NSH Replay v${trace.version} | Surface #${snapshot.surfaceId} | ${trace.platform} | t=${nowStr}`);
+  parts.push(`NSH Replay v${PROJECT_VERSION} (format v${trace.version}) | Surface #${snapshot.surfaceId} | ${trace.platform} | t=${nowStr}`);
 
   if (snapshot.mirror.corrupted && snapshot.mirror.activeGap) {
     const g = snapshot.mirror.activeGap;
@@ -1924,13 +1925,13 @@ export function buildStandaloneReplayHtml({
   const payload = [
     {
       key: "exported-session",
-      label: sessionLabel || safeTrace.title || safeTrace.sessionId || "NSH Replay v3 Session",
+      label: sessionLabel || safeTrace.title || safeTrace.sessionId || "NSH Replay Session",
       trace: safeTrace,
       formatMeta,
     },
   ];
   const safeJson = JSON.stringify(payload).replace(/<\//g, "<\\/");
-  const safeTitle = String(safeTrace.title || "NSH Replay v3.0").replace(/[<>&"]/g, "");
+  const safeTitle = String(safeTrace.title || `NSH Replay v${PROJECT_VERSION}`).replace(/[<>&"]/g, "");
   const safeTheme = theme === "dark" ? "dark" : "light";
   const safeCss = String(cssText || "").replace(/<\/style/gi, "<\\/style");
   const safeRuntimeJs = String(runtimeJs || "").replace(/<\/script/gi, "<\\/script");
@@ -1944,7 +1945,7 @@ export function buildStandaloneReplayHtml({
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; font-src 'none';" />
-  <title>NSH Replay v3 · ${safeTitle}</title>
+  <title>NSH Replay v${PROJECT_VERSION} · ${safeTitle}</title>
   <style id="nsh-replay-style">${safeCss}${closeStyle}
 </head>
 <body>

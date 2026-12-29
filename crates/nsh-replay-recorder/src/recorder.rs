@@ -74,7 +74,7 @@ impl Default for RecorderConfig {
             session_id: "sess_nsh_replay_v3_0001".to_string(),
             app_version: "super-looi 0.10.0".to_string(),
             platform: "Cross-Platform 0-Patch (macOS / iOS / Windows)".to_string(),
-            title: "NSH Replay v3.0 Multi-Surface Diagnostic Session".to_string(),
+            title: "NSH Replay Multi-Surface Diagnostic Session".to_string(),
             initial_surfaces: vec![SurfaceDescriptor {
                 surface_id: 1,
                 window_instance: 1,
@@ -694,8 +694,8 @@ impl WriterState {
                 placeholder_kinds: self.placeholders.clone(),
                 skipped_items: 0,
                 notes: vec![
-                    "0-Patch v3.0 architecture: zero host NSH source patches required.".to_string(),
-                    "Production v3 does not fabricate unavailable engine MountBatch commit-to-apply latency.".to_string(),
+                    "0-Patch architecture (nsh-replay v0.1.3, format_version = 3): zero host NSH source patches required.".to_string(),
+                    "Production format_version = 3 does not fabricate unavailable engine MountBatch commit-to-apply latency.".to_string(),
                     "All L1/L2 coordinates and sensitive inputs pass through per-(surface_id, epoch) redaction before crossing threads.".to_string(),
                 ],
             },
@@ -714,7 +714,7 @@ impl WriterState {
     }
 }
 
-/// Zero-patch v3.0 multi-surface session recorder with dynamic start/stop, unified per-surface
+/// Zero-patch multi-surface session recorder (`format_version = 3`) with dynamic start/stop, unified per-surface
 /// spatial privacy redaction, zero password length leakage, and bounded Flight Recorder ring.
 pub struct SessionRecorderV3 {
     clock: Arc<dyn ReplayClock>,

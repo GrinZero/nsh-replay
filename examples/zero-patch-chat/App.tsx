@@ -64,7 +64,7 @@ function ZeroPatchChatApp() {
     <View {...rootProps()} style={{ flex: 1, backgroundColor: "#0B0E14" }}>
       <View style={{ padding: 16, flexDirection: "row", justifyContent: "space-between" }}>
         <Text testID="nsh-replay:safe-static" style={{ color: "#F8FAFC", fontWeight: "700" }}>
-          Super-LOOI · 0-Patch v3
+          Super-LOOI · 0-Patch Replay
         </Text>
         <View role="button" onPress={toggleRecording}>
           <Text testID="nsh-replay:safe-static" style={{ color: "#60A5FA" }}>
@@ -111,7 +111,7 @@ function ZeroPatchChatApp() {
 }
 
 mount(() => (
-  <Window id="main" title="Zero-Patch NSH Replay v3 Demo">
+  <Window id="main" title="Zero-Patch NSH Replay Demo">
     {ZeroPatchChatApp}
   </Window>
 ));

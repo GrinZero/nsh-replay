@@ -1,15 +1,15 @@
 # Contributing to `nsh-replay`
 
-Thank you for contributing to `GrinZero/nsh-replay`! This project follows a **0-Patch v3.0 architecture** — all crates, SDKs, CLI tools, and the offline player build and pass CI with **zero modifications to upstream `longbridge/nsh`**.
+Thank you for contributing to `GrinZero/nsh-replay` (`v0.1.3`)! This project follows a **0-Patch architecture** (using binary container `format_version = 3`) — all crates, SDKs, CLI tools, and the offline player build and pass CI with **zero modifications to upstream `longbridge/nsh`**.
 
 ## Repository Layout
 
 ```text
 crates/
-  nsh-replay-protocol/   # Protocol v3.0 schema, SpatialPrivacyIndex, validator, NSHR Zstd container, v2 read-only upgrade, L3 trace importer
+  nsh-replay-protocol/   # Binary container format_version = 3 schema, SpatialPrivacyIndex, validator, NSHR Zstd container, v2 read-only upgrade, L3 trace importer
   nsh-replay-recorder/   # Multi-surface dynamic start/stop recorder + pluggable PlatformProbe (Noop / macOS AppKit / iOS UIKit / Windows MTA UIA slot)
   nsh-replay-nshm/       # Zero-patch NodeRef(pub NodeId) -> u32 native module bridge contract
-  nsh-replay-demo/       # CLI (`import-trace`, `convert`, `validate`, v3 demo generator) + honest A/B/C benchmark (`nsh-replay-bench`)
+  nsh-replay-demo/       # CLI (`import-trace`, `convert`, `validate`, demo generator) + honest A/B/C benchmark (`nsh-replay-bench`)
 packages/
   nsh-replay/            # Cross-platform L1 TSX SDK (`SurfaceObserverRootProps`, `useReplayTarget`, `wrapScroll`, `wrapInput`, `wrapPress`)
 examples/
@@ -17,7 +17,7 @@ examples/
 docs/
   WINDOWS_ADAPTER_CONTRACT.md  # Windows MTA on-demand IUIAutomation adapter handoff spec
 web/
-  src/                   # Pure offline v3.0 player sources (`engine.mjs`, `zstd.mjs`, `app.mjs`, `styles.css`, `template.html`)
+  src/                   # Pure offline player sources (`engine.mjs`, `zstd.mjs`, `app.mjs`, `styles.css`, `template.html`)
   tests/                 # Node engine tests (`engine.test.mjs`) & headless Chromium smoke (`browser.smoke.mjs`)
   build.mjs              # Single-file bundler producing `nsh-replay.html`
 ```

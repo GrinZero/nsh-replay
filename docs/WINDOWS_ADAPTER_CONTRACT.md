@@ -1,4 +1,4 @@
-# Windows `PlatformProbe` Adapter Contract (`nsh-replay` 0-Patch v3.0)
+# Windows `PlatformProbe` Adapter Contract (`nsh-replay` v0.1.3)
 
 This specification defines the exact handoff contract for implementing the Windows L2 on-demand `IUIAutomation` probe (`crates/nsh-replay-recorder/src/probe/windows.rs`, gated by `#[cfg(all(target_os = "windows", feature = "windows-uia"))]`) so the Windows implementation integrates cleanly into `GrinZero/nsh-replay` with zero upstream NSH source patches.
 

@@ -614,7 +614,7 @@ class ReplayApp {
       p.id = "meta-format-pill";
       this.dom.metaStrip.appendChild(p);
     } else {
-      const p = el("span", "pill pill-mono", `v${t.version}`);
+      const p = el("span", "pill pill-mono", `format v${t.version}`);
       p.id = "meta-format-pill";
       this.dom.metaStrip.appendChild(p);
     }

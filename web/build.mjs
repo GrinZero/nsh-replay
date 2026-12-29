@@ -60,7 +60,7 @@ const demos = [];
 if (fs.existsSync(demoMainPath)) {
   demos.push({
     key: "demo-v3-diag",
-    label: "Demo 1 · v3.0 多窗口 / 遮罩吞点击 / 键盘遮挡 / 密码零长度",
+    label: "Demo 1 · 多窗口 / 遮罩吞点击 / 键盘遮挡 / 密码零长度",
     trace: JSON.parse(fs.readFileSync(demoMainPath, "utf8")),
     formatMeta: buildFormatMeta(demoMainPath, demoMainZstPath),
   });
@@ -68,7 +68,7 @@ if (fs.existsSync(demoMainPath)) {
 if (fs.existsSync(demoCleanPath)) {
   demos.push({
     key: "demo-v3-clean",
-    label: "Demo 2 · v3.0 多窗口无缺口对照会话",
+    label: "Demo 2 · 多窗口无缺口对照会话",
     trace: JSON.parse(fs.readFileSync(demoCleanPath, "utf8")),
     formatMeta: buildFormatMeta(demoCleanPath, null),
   });
@@ -107,5 +107,5 @@ fs.writeFileSync(distOut, html, "utf8");
 fs.writeFileSync(rootOut, html, "utf8");
 
 console.log(
-  `Built 100% offline v3.0 player: ${rootOut} (${(Buffer.byteLength(html) / 1024).toFixed(1)} KiB, ${demos.length} embedded demos)`
+  `Built 100% offline v0.1.3 player: ${rootOut} (${(Buffer.byteLength(html) / 1024).toFixed(1)} KiB, ${demos.length} embedded demos)`
 );

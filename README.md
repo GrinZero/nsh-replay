@@ -2,11 +2,11 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-**Zero-Patch**, privacy-first, multi-surface session replay for native [NSH](https://github.com/longbridge/nsh) apps (**Protocol v3.0**) with compact `.nshrec.zst` archives, an L3 `nsh test --trace` redacting importer, and a 100% offline single-file HTML player.
+**Zero-Patch**, privacy-first, multi-surface session replay for native [NSH](https://github.com/longbridge/nsh) apps (**v0.1.3**, binary container `format_version = 3`) with compact `.nshrec.zst` archives, an L3 `nsh test --trace` redacting importer, and a 100% offline single-file HTML player.
 
-`nsh-replay` v3.0 requires **0 lines patched in `longbridge/nsh`** and **no vendored engine setup scripts**. When a user reports *"I tapped Send and nothing happened"* or *"the streaming reply disappeared behind the keyboard"*, `nsh-replay` turns redacted local events into deterministic multi-window playback with transparent-overlay click-swallow diagnostics, explicit safe-area/keyboard occlusion lines, and honest source/evidence badges (**TSX L1**, **Native Probe L2**, **Dev Trace L3**, and read-only **Legacy v2**).
+`nsh-replay` v0.1.3 requires **0 lines patched in `longbridge/nsh`** and **no vendored engine setup scripts**. When a user reports *"I tapped Send and nothing happened"* or *"the streaming reply disappeared behind the keyboard"*, `nsh-replay` turns redacted local events into deterministic multi-window playback with transparent-overlay click-swallow diagnostics, explicit safe-area/keyboard occlusion lines, and honest source/evidence badges (**TSX L1**, **Native Probe L2**, **Dev Trace L3**, and read-only **Legacy v2**).
 
-## 0-Patch v3.0 Offline Player Preview
+## 0-Patch Offline Player Preview
 
 Rendered directly in headless Chromium from [`nsh-replay.html`](nsh-replay.html) with `default-src 'none'; connect-src 'none'` (0 external requests):
 
@@ -34,7 +34,7 @@ Rendered directly in headless Chromium from [`nsh-replay.html`](nsh-replay.html)
    - **Windows (`windows-uia` feature slot)**: Dedicated background `COINIT_MULTITHREADED` MTA thread on-demand `IUIAutomation` snapshot (create -> snapshot -> immediate `Drop` so `UiaClientsAreListening()` stays `false`). See [`docs/WINDOWS_ADAPTER_CONTRACT.md`](docs/WINDOWS_ADAPTER_CONTRACT.md) for the complete Windows adapter contract.
 
 3. **L3 Dev / CI `nsh test --trace` Redacting Importer (`import-trace`)**:
-   - Strictly parses real `nsh test --trace` output (`── <step>: <N> items` + 3-space indented items), stripping raw step arguments, `Text` strings/lengths, and `InputValue` plaintext/edit counts at the first parse layer before emitting `.nshr` v3.0 files marked `source = trace_model_l3` / `evidence = trace_model`.
+   - Strictly parses real `nsh test --trace` output (`── <step>: <N> items` + 3-space indented items), stripping raw step arguments, `Text` strings/lengths, and `InputValue` plaintext/edit counts at the first parse layer before emitting `.nshr` (`format_version = 3`) files marked `source = trace_model_l3` / `evidence = trace_model`.
 
 ## Quick Start
 
@@ -49,27 +49,29 @@ cargo test --workspace
 node --test packages/nsh-replay/tests/*.test.mjs
 node --test web/tests/engine.test.mjs
 
-# 3. Generate v3.0 multi-surface & Dev Trace L3 demos (.nshrec.json + .nshrec.zst)
+# 3. Generate multi-surface & Dev Trace L3 demos (.nshrec.json + .nshrec.zst, format_version = 3)
 cargo run -p nsh-replay-demo
 
-# 4. Import and redact an `nsh test --trace` stream into a v3.0 archive
+# 4. Import and redact an `nsh test --trace` stream into a format_version = 3 archive
 cargo run -p nsh-replay-demo -- import-trace --target ios --nsh-rev 0.11.1 --input trace.txt --output failure.nshrec.zst
 
-# 5. Open the 100% offline single-file player (supports v3, legacy v2 read-only, and local .trace files)
+# 5. Open the 100% offline single-file player (supports format_version = 3, legacy v2 read-only, and local .trace files)
 open nsh-replay.html
 ```
 
 See [`examples/zero-patch-chat/`](examples/zero-patch-chat/) for a complete zero-patch TSX integration example.
 
-## Honest Privacy & Protocol v3.0 Guarantees
+## Honest Privacy & Protocol Guarantees
 
-| Guarantee | Behavior in Protocol v3.0 |
+> **Versioning note**: Project `nsh-replay` `v0.1.3` uses the binary container `format_version = 3` (`.nshr` / `.nshrec.zst`, with read-only compatibility for legacy `format_version = 2`).
+
+| Guarantee | Behavior in `v0.1.3` (`format_version = 3`) |
 | :--- | :--- |
-| **Honest privacy boundary** | **Production SDK (L1/L2)** performs structured redaction at capture ingress—ring buffers and exported files never contain user plaintext or arbitrary free strings. **Dev L3 (`import-trace`)** receives raw test stdout containing plaintext and strips it at the first parse layer before emitting redacted v3 output. |
+| **Honest privacy boundary** | **Production SDK (L1/L2)** performs structured redaction at capture ingress—ring buffers and exported files never contain user plaintext or arbitrary free strings. **Dev L3 (`import-trace`)** receives raw test stdout containing plaintext and strips it at the first parse layer before emitting redacted `format_version = 3` output. |
 | **Zero password-length leakage** | `char_len: Option<u32>` defaults to `None` (omitted from JSON; **never** replaced with `0`). Secure/masked/IME/`MaskSubtree` inputs short-circuit before reading length and suppress per-keystroke cadence, verified by differential tests proving 1-char vs 64-char passwords emit byte-identical output. |
 | **Multi-surface isolation** | Every node, layout, touch, scroll, inset, native snapshot, spatial privacy index entry, and `Keyframe` is partitioned by `(surface_id, epoch, node_id, generation)`. Cross-surface parent references are rejected at validation. |
 | **Dynamic runtime start/stop** | No startup-only `needs_tree_order`. Toggling `start_capture()` at any time increments `epoch` and immediately synthesizes a self-contained initial `Keyframe` from live safe metadata, backed by a bounded Flight Recorder ring buffer. |
-| **Honest evidence levels** | Production v3 never fabricates unavailable engine `MountBatch` commit-to-apply latency. Every event carries explicit `source` (`tsx_l1`, `native_probe_l2`, `trace_model_l3`, `legacy_v2`) and `evidence` (`observed`, `inferred`, `unknown`, `partial`, `trace_model`, `legacy_v2`). |
+| **Honest evidence levels** | Production `format_version = 3` never fabricates unavailable engine `MountBatch` commit-to-apply latency. Every event carries explicit `source` (`tsx_l1`, `native_probe_l2`, `trace_model_l3`, `legacy_v2`) and `evidence` (`observed`, `inferred`, `unknown`, `partial`, `trace_model`, `legacy_v2`). |
 
 ## Honest Three-State A / B / C Benchmarks
 

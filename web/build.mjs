@@ -107,5 +107,5 @@ fs.writeFileSync(distOut, html, "utf8");
 fs.writeFileSync(rootOut, html, "utf8");
 
 console.log(
-  `Built 100% offline v0.1.3 player: ${rootOut} (${(Buffer.byteLength(html) / 1024).toFixed(1)} KiB, ${demos.length} embedded demos)`
+  `Built 100% offline v0.0.3 player: ${rootOut} (${(Buffer.byteLength(html) / 1024).toFixed(1)} KiB, ${demos.length} embedded demos)`
 );

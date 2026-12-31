@@ -2,9 +2,9 @@
 
 [English](README.md) · **简体中文**
 
-面向原生 [NSH](https://github.com/longbridge/nsh) 应用的**零宿主 Patch**、隐私优先、多窗口结构化会话回放工具（**项目 `v0.1.3`**，使用二进制容器 **`format_version = 3`**），内置高压缩 `.nshrec.zst` 容器、L3 `nsh test --trace` 首层脱敏导入器与 100% 离线单文件 HTML 播放器。
+面向原生 [NSH](https://github.com/longbridge/nsh) 应用的**零宿主 Patch**、隐私优先、多窗口结构化会话回放工具（**项目 `v0.0.3`**，使用二进制容器 **`format_version = 3`**），内置高压缩 `.nshrec.zst` 容器、L3 `nsh test --trace` 首层脱敏导入器与 100% 离线单文件 HTML 播放器。
 
-`nsh-replay` `v0.1.3` **彻底移除对 `longbridge/nsh` 源码补丁与 `.nsh-vendor` 的依赖**（0 行上游改动）。当用户反馈「点了发送没反应」或「流式回复掉到键盘下面」时，直接把本地脱敏记录还原为确定性多窗口回放，直观呈现**透明遮罩吞点击双证诊断**、**显式安全区/键盘遮挡线**、**密码框零长度脱敏**以及诚实的数据来源与证据等级徽章（`TSX L1` / `Native Probe L2` / `Dev Trace L3` / 只读 `Legacy v2`）。
+`nsh-replay` `v0.0.3` **彻底移除对 `longbridge/nsh` 源码补丁与 `.nsh-vendor` 的依赖**（0 行上游改动）。当用户反馈「点了发送没反应」或「流式回复掉到键盘下面」时，直接把本地脱敏记录还原为确定性多窗口回放，直观呈现**透明遮罩吞点击双证诊断**、**显式安全区/键盘遮挡线**、**密码框零长度脱敏**以及诚实的数据来源与证据等级徽章（`TSX L1` / `Native Probe L2` / `Dev Trace L3` / 只读 `Legacy v2`）。
 
 ## 0-Patch 离线播放器实景预览
 
@@ -62,9 +62,9 @@ open nsh-replay.html
 
 ## 诚实的隐私边界与五大根治保证
 
-> **版本说明**：项目 `nsh-replay` `v0.1.3` 使用二进制容器 `format_version = 3`（`.nshr` / `.nshrec.zst`，兼容只读升级 legacy `format_version = 2`）。
+> **版本说明**：项目 `nsh-replay` `v0.0.3` 使用二进制容器 `format_version = 3`（`.nshr` / `.nshrec.zst`，兼容只读升级 legacy `format_version = 2`）。
 
-| 维度 | 项目 `v0.1.3`（`format_version = 3`）保证 |
+| 维度 | 项目 `v0.0.3`（`format_version = 3`）保证 |
 | :--- | :--- |
 | **诚实界定隐私边界** | **生产态 SDK（L1/L2）**在采集入口即做结构化脱敏（内存环与导出文件不含用户明文或任意自由字符串）；**开发态 L3（`import-trace`）**输入端 stdout 含明文，由导入器在解析首层剥离后输出脱敏 `format_version = 3` 文件。 |
 | **密码零长度泄漏** | `char_len: Option<u32>` 默认 `None`（序列化省略，**绝不用 `0` 代替**）；凡 `secure`/`masked`/`ime_composing`/`MaskSubtree` 在读长度前直接拦截，仅产出幂等 `{ redacted: true }` 并抑制逐键节奏，经 1 字节 vs 64 字节差分单测验证输出字节 100% 一致。 |

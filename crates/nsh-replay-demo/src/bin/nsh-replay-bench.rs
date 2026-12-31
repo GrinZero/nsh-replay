@@ -1,4 +1,4 @@
-//! Honest Three-State A / B / C Benchmark Harness for `nsh-replay` v0.1.3 (0-Patch, `format_version = 3`).
+//! Honest Three-State A / B / C Benchmark Harness for `nsh-replay` v0.0.3 (0-Patch, `format_version = 3`).
 //!
 //! Measures identical deterministic multi-surface UI workloads across:
 //! - **Group A (No SDK Baseline)**: pure host layout/scroll/input state updates with zero SDK code.

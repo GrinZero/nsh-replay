@@ -228,7 +228,7 @@ test("V3-08: Tree outline, trails, diagnostic summary, and standalone HTML expor
   const layout = computeLayout(snap);
 
   const summary = buildDiagnosticSummary(engine, snap, 88);
-  assert.ok(summary.includes("NSH Replay v0.1.3 (format v3.0)"));
+  assert.ok(summary.includes("NSH Replay v0.0.3 (format v3.0)"));
   assert.ok(summary.includes("遮罩吞点击"));
 
   const overlay = computeInteractionOverlay(engine, bmIdx, snap.tUs, layout, 1);

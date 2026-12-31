@@ -1,6 +1,6 @@
 {
   "name": "@grinzero/nsh-replay",
-  "version": "0.1.3",
+  "version": "0.0.3",
   "description": "Zero-patch L1 cross-platform TSX SDK for nsh-replay (macOS / iOS / Android / Windows)",
   "type": "module",
   "main": "./index.mjs",

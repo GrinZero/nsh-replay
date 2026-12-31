@@ -2,9 +2,9 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-**Zero-Patch**, privacy-first, multi-surface session replay for native [NSH](https://github.com/longbridge/nsh) apps (**v0.1.3**, binary container `format_version = 3`) with compact `.nshrec.zst` archives, an L3 `nsh test --trace` redacting importer, and a 100% offline single-file HTML player.
+**Zero-Patch**, privacy-first, multi-surface session replay for native [NSH](https://github.com/longbridge/nsh) apps (**v0.0.3**, binary container `format_version = 3`) with compact `.nshrec.zst` archives, an L3 `nsh test --trace` redacting importer, and a 100% offline single-file HTML player.
 
-`nsh-replay` v0.1.3 requires **0 lines patched in `longbridge/nsh`** and **no vendored engine setup scripts**. When a user reports *"I tapped Send and nothing happened"* or *"the streaming reply disappeared behind the keyboard"*, `nsh-replay` turns redacted local events into deterministic multi-window playback with transparent-overlay click-swallow diagnostics, explicit safe-area/keyboard occlusion lines, and honest source/evidence badges (**TSX L1**, **Native Probe L2**, **Dev Trace L3**, and read-only **Legacy v2**).
+`nsh-replay` v0.0.3 requires **0 lines patched in `longbridge/nsh`** and **no vendored engine setup scripts**. When a user reports *"I tapped Send and nothing happened"* or *"the streaming reply disappeared behind the keyboard"*, `nsh-replay` turns redacted local events into deterministic multi-window playback with transparent-overlay click-swallow diagnostics, explicit safe-area/keyboard occlusion lines, and honest source/evidence badges (**TSX L1**, **Native Probe L2**, **Dev Trace L3**, and read-only **Legacy v2**).
 
 ## 0-Patch Offline Player Preview
 
@@ -63,9 +63,9 @@ See [`examples/zero-patch-chat/`](examples/zero-patch-chat/) for a complete zero
 
 ## Honest Privacy & Protocol Guarantees
 
-> **Versioning note**: Project `nsh-replay` `v0.1.3` uses the binary container `format_version = 3` (`.nshr` / `.nshrec.zst`, with read-only compatibility for legacy `format_version = 2`).
+> **Versioning note**: Project `nsh-replay` `v0.0.3` uses the binary container `format_version = 3` (`.nshr` / `.nshrec.zst`, with read-only compatibility for legacy `format_version = 2`).
 
-| Guarantee | Behavior in `v0.1.3` (`format_version = 3`) |
+| Guarantee | Behavior in `v0.0.3` (`format_version = 3`) |
 | :--- | :--- |
 | **Honest privacy boundary** | **Production SDK (L1/L2)** performs structured redaction at capture ingress—ring buffers and exported files never contain user plaintext or arbitrary free strings. **Dev L3 (`import-trace`)** receives raw test stdout containing plaintext and strips it at the first parse layer before emitting redacted `format_version = 3` output. |
 | **Zero password-length leakage** | `char_len: Option<u32>` defaults to `None` (omitted from JSON; **never** replaced with `0`). Secure/masked/IME/`MaskSubtree` inputs short-circuit before reading length and suppress per-keystroke cadence, verified by differential tests proving 1-char vs 64-char passwords emit byte-identical output. |

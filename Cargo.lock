@@ -97,7 +97,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "nsh-replay-demo"
-version = "0.1.3"
+version = "0.0.3"
 dependencies = [
  "nsh-replay-nshm",
  "nsh-replay-protocol",
@@ -107,14 +107,14 @@ dependencies = [
 
 [[package]]
 name = "nsh-replay-nshm"
-version = "0.1.3"
+version = "0.0.3"
 dependencies = [
  "nsh-replay-protocol",
 ]
 
 [[package]]
 name = "nsh-replay-protocol"
-version = "0.1.3"
+version = "0.0.3"
 dependencies = [
  "crc32fast",
  "rmp-serde",
@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-replay-recorder"
-version = "0.1.3"
+version = "0.0.3"
 dependencies = [
  "crossbeam-channel",
  "nsh-replay-protocol",

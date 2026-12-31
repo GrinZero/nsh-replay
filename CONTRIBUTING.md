@@ -1,6 +1,6 @@
 # Contributing to `nsh-replay`
 
-Thank you for contributing to `GrinZero/nsh-replay` (`v0.1.3`)! This project follows a **0-Patch architecture** (using binary container `format_version = 3`) — all crates, SDKs, CLI tools, and the offline player build and pass CI with **zero modifications to upstream `longbridge/nsh`**.
+Thank you for contributing to `GrinZero/nsh-replay` (`v0.0.3`)! This project follows a **0-Patch architecture** (using binary container `format_version = 3`) — all crates, SDKs, CLI tools, and the offline player build and pass CI with **zero modifications to upstream `longbridge/nsh`**.
 
 ## Repository Layout
 

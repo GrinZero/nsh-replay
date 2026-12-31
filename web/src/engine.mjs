@@ -1,8 +1,8 @@
-// Pure offline replay engine for nsh-replay v0.1.3 (binary container format_version = 3, with read-only legacy v2 compatibility
+// Pure offline replay engine for nsh-replay v0.0.3 (binary container format_version = 3, with read-only legacy v2 compatibility
 // and L3 `nsh test --trace` first-layer redacting import).
 // Shared by the standalone browser player and Node.js acceptance test suite.
 
-export const PROJECT_VERSION = "0.1.3";
+export const PROJECT_VERSION = "0.0.3";
 export const PROTOCOL_MAJOR = 3;
 export const LEGACY_V2_MAJOR = 2;
 

@@ -694,7 +694,7 @@ impl WriterState {
                 placeholder_kinds: self.placeholders.clone(),
                 skipped_items: 0,
                 notes: vec![
-                    "0-Patch architecture (nsh-replay v0.1.3, format_version = 3): zero host NSH source patches required.".to_string(),
+                    "0-Patch architecture (nsh-replay v0.0.3, format_version = 3): zero host NSH source patches required.".to_string(),
                     "Production format_version = 3 does not fabricate unavailable engine MountBatch commit-to-apply latency.".to_string(),
                     "All L1/L2 coordinates and sensitive inputs pass through per-(surface_id, epoch) redaction before crossing threads.".to_string(),
                 ],

@@ -12,22 +12,43 @@ const legacyZstPath = path.join(rootDir, "real-macos-demo.nshrec.zst");
 const artifactsDir = path.join(rootDir, "artifacts");
 
 function findCachedChromium() {
-  const cacheRoot = path.join(os.homedir(), "Library", "Caches", "ms-playwright");
-  if (!fs.existsSync(cacheRoot)) return undefined;
-  const dirs = fs
-    .readdirSync(cacheRoot)
-    .filter((d) => d.startsWith("chromium-"))
-    .sort()
-    .reverse();
-  for (const dir of dirs) {
-    const candidates = [
-      path.join(cacheRoot, dir, "chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
-      path.join(cacheRoot, dir, "chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
-      path.join(cacheRoot, dir, "chrome-mac-arm64", "Chromium.app", "Contents", "MacOS", "Chromium"),
-    ];
-    for (const c of candidates) {
-      if (fs.existsSync(c)) return c;
+  const macCacheRoot = path.join(os.homedir(), "Library", "Caches", "ms-playwright");
+  if (fs.existsSync(macCacheRoot)) {
+    const dirs = fs
+      .readdirSync(macCacheRoot)
+      .filter((d) => d.startsWith("chromium-"))
+      .sort()
+      .reverse();
+    for (const dir of dirs) {
+      const candidates = [
+        path.join(macCacheRoot, dir, "chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
+        path.join(macCacheRoot, dir, "chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
+        path.join(macCacheRoot, dir, "chrome-mac-arm64", "Chromium.app", "Contents", "MacOS", "Chromium"),
+      ];
+      for (const c of candidates) {
+        if (fs.existsSync(c)) return c;
+      }
     }
+  }
+  const linuxCacheRoot = path.join(os.homedir(), ".cache", "ms-playwright");
+  if (fs.existsSync(linuxCacheRoot)) {
+    const dirs = fs
+      .readdirSync(linuxCacheRoot)
+      .filter((d) => d.startsWith("chromium-"))
+      .sort()
+      .reverse();
+    for (const dir of dirs) {
+      const candidates = [
+        path.join(linuxCacheRoot, dir, "chrome-linux", "chrome"),
+        path.join(linuxCacheRoot, dir, "chrome-linux64", "chrome"),
+      ];
+      for (const c of candidates) {
+        if (fs.existsSync(c)) return c;
+      }
+    }
+  }
+  if (fs.existsSync("/usr/bin/google-chrome")) {
+    return "/usr/bin/google-chrome";
   }
   return undefined;
 }
@@ -57,6 +78,7 @@ async function run() {
   const executablePath = findCachedChromium();
   const browser = await chromium.launch({
     headless: true,
+    ...(process.platform === "linux" ? { args: ["--no-sandbox"] } : {}),
     ...(executablePath ? { executablePath } : {}),
   });
 
@@ -188,6 +210,119 @@ async function run() {
   assert.ok(exportedHtml.includes("default-src 'none'"));
   assert.ok(!exportedHtml.includes("CANARY_SUPER_LOOI_PRIVATE_KEY_90210"));
   fs.unlinkSync(exportedTmp);
+
+  // 8. Clear session resets #session-select, disables session-dependent controls, shows actionable empty state, and allows re-selecting same demo
+  await page.click("#btn-clear");
+  await page.waitForTimeout(60);
+  assert.equal(await page.locator("#session-select").inputValue(), "", "Clear must reset #session-select to placeholder");
+  for (const id of [
+    "#btn-export-html",
+    "#btn-copy-summary",
+    "#btn-clear",
+    "#btn-play",
+    "#btn-prev-batch",
+    "#btn-next-batch",
+    "#btn-bookmark-jump",
+    "#btn-zoom-in",
+  ]) {
+    assert.equal(await page.locator(id).isDisabled(), true, `${id} must be disabled after Clear`);
+  }
+  assert.equal(await page.locator("#btn-empty-import").isVisible(), true, "Empty state import button must be visible");
+  assert.equal(await page.locator("#btn-empty-load-demo").isVisible(), true, "Empty state demo button must be visible");
+
+  // Re-selecting the previously active demo must fire change and reload immediately
+  await page.selectOption("#session-select", "demo-v3-diag");
+  await page.waitForSelector(".device-screen");
+  assert.equal(await page.locator("#btn-play").isDisabled(), false, "#btn-play must re-enable after reloading demo");
+  assert.equal(await page.locator("#btn-export-html").isDisabled(), false, "#btn-export-html must re-enable");
+  assert.equal(await page.locator("#btn-copy-summary").isDisabled(), false, "#btn-copy-summary must re-enable");
+  assert.equal(await page.locator("#btn-clear").isDisabled(), false, "#btn-clear must re-enable");
+
+  // 9. Clipboard fallback under file:// when both navigator.clipboard.writeText and document.execCommand fail
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: () => Promise.reject(new Error("Clipboard blocked on file://")),
+      },
+    });
+    document.execCommand = () => false;
+  });
+  await page.click("#btn-copy-summary");
+  await page.waitForSelector("#manual-copy-panel.is-visible");
+  const toastText = (await page.locator("#toast-msg").textContent()) || "";
+  assert.ok(!toastText.includes("已复制脱敏诊断摘要"), `Must not show success toast on clipboard failure, got: ${toastText}`);
+  const manualSummary = await page.locator("#manual-copy-textarea").inputValue();
+  assert.ok(manualSummary.length > 20, "Manual copy textarea must contain diagnostic summary");
+  assert.ok(!manualSummary.includes("CANARY_SUPER_LOOI_PRIVATE_KEY_90210"), "Manual copy summary must remain redacted");
+  await page.click("#btn-manual-copy-close");
+  await page.waitForTimeout(40);
+  assert.equal(await page.locator("#manual-copy-panel").isVisible(), false, "Manual copy panel must close");
+
+  // 10. Drag-and-drop valid .nshrec.zst onto #stage-viewport shows loading indicator and loads session
+  const zstBase64 = fs.readFileSync(demoZstPath).toString("base64");
+  const loadingSeen = await page.evaluate(async (b64) => {
+    let sawLoading = false;
+    const overlay = document.getElementById("stage-loading-overlay");
+    const observer = new MutationObserver(() => {
+      if (overlay.classList.contains("is-visible")) sawLoading = true;
+    });
+    observer.observe(overlay, { attributes: true, attributeFilter: ["class"] });
+
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    const file = new File([bytes], "dropped-demo.nshrec.zst", { type: "application/octet-stream" });
+    const dt = new DataTransfer();
+    dt.items.add(file);
+
+    const vp = document.getElementById("stage-viewport");
+    vp.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt }));
+    vp.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
+
+    // Wait until import finishes
+    await new Promise((resolve) => {
+      const check = () => {
+        if (!window.__nshReplayApp.isImporting && window.__nshReplayApp.activeSessionKey === "local:dropped-demo.nshrec.zst") {
+          resolve();
+        } else {
+          setTimeout(check, 20);
+        }
+      };
+      setTimeout(check, 20);
+    });
+    observer.disconnect();
+    return sawLoading;
+  }, zstBase64);
+  assert.equal(loadingSeen, true, "Loading indicator must appear during drag-and-drop import");
+  assert.equal(await page.locator("#session-select").inputValue(), "local:dropped-demo.nshrec.zst");
+  assert.ok((await page.locator("#meta-format-pill").textContent()).includes(".nshrec.zst"));
+  assert.equal(await page.locator("#stage-loading-overlay").isVisible(), false, "Loading overlay must hide after import");
+
+  // 11. Malformed file import shows dismissible Chinese #error-banner with format hint & Retry, without clearing active session
+  const badTmp = path.join(os.tmpdir(), `nsh-replay-bad-${Date.now()}.nshrec.json`);
+  fs.writeFileSync(badTmp, '{invalid json "CANARY_SECRET_RAW_PAYLOAD"}', "utf8");
+  try {
+    await page.setInputFiles("#file-input", badTmp);
+    await page.waitForSelector("#error-banner.is-visible");
+    const bannerSummary = (await page.locator("#error-banner-summary").textContent()) || "";
+    const bannerHint = (await page.locator("#error-banner-hint").textContent()) || "";
+    const bannerAll = (await page.locator("#error-banner").textContent()) || "";
+    assert.ok(bannerSummary.includes("JSON") || bannerSummary.includes("无效") || bannerSummary.includes("无法"), `Expected Chinese error summary, got: ${bannerSummary}`);
+    assert.ok(bannerHint.includes(".nshrec.zst") && bannerHint.includes(".nshrec.json") && bannerHint.includes(".trace"), `Expected format hint, got: ${bannerHint}`);
+    assert.ok(!bannerAll.includes("CANARY_SECRET_RAW_PAYLOAD"), "Error banner must not leak raw file payload");
+    assert.equal(await page.locator("#btn-error-retry").isVisible(), true, "Retry button must be visible in error banner");
+    assert.equal(await page.locator("#btn-error-dismiss").isVisible(), true, "Dismiss button must be visible in error banner");
+
+    // Dismiss hides banner but preserves active session
+    await page.click("#btn-error-dismiss");
+    await page.waitForTimeout(40);
+    assert.equal(await page.locator("#error-banner").isVisible(), false, "Dismiss must hide #error-banner");
+    assert.equal(await page.locator(".device-screen").isVisible(), true, "Dismiss must keep active session rendered");
+    assert.equal(await page.locator("#session-select").inputValue(), "local:dropped-demo.nshrec.zst", "Dismiss must not clear active session");
+  } finally {
+    if (fs.existsSync(badTmp)) fs.unlinkSync(badTmp);
+  }
 
   assert.equal(externalRequests.length, 0, `External requests blocked: ${externalRequests.join(", ")}`);
   assert.equal(consoleErrors.length, 0, `Console errors: ${consoleErrors.join("; ")}`);

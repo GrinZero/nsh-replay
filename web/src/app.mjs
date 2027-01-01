@@ -91,6 +91,86 @@ function surfaceKindLabel(kind) {
   }
 }
 
+const DEFAULT_SUPPORTED_FORMATS_HINT =
+  "支持格式：.nshrec.zst、.nshrec.json（v3 / Legacy v2）或 .trace（nsh test --trace）。";
+
+function sanitizeErrorDetail(err) {
+  if (!err) return "";
+  const raw = typeof err === "string" ? err : err.message || String(err);
+  if (!raw) return "";
+  // Avoid leaking raw user file snippets that V8 embeds in JSON.parse SyntaxError messages
+  if (err instanceof SyntaxError || /is not valid JSON|Unexpected token|Unexpected end of JSON/i.test(raw)) {
+    const cleaned = raw.replace(/,\s*"[\s\S]*"\s*is not valid JSON/i, " (invalid JSON syntax)");
+    return cleaned.replace(/[\r\n\t]+/g, " ").trim().slice(0, 160);
+  }
+  return raw.replace(/[\r\n\t]+/g, " ").trim().slice(0, 180);
+}
+
+function formatImportError(err) {
+  const detail = sanitizeErrorDetail(err);
+  const lower = detail.toLowerCase();
+  let summary = "导入失败：无法解析所选文件。";
+
+  if (lower.includes("exceeds size limit") || lower.includes("exceeds limit")) {
+    summary = "文件体积超出离线播放器限制（上限 32 MB）。";
+  } else if (lower.includes("crc32 integrity check failed")) {
+    summary = "文件完整性校验失败（CRC32 不匹配），压缩包可能已损坏或传输不完整。";
+  } else if (
+    lower.includes("container truncated") ||
+    lower.includes("container too short") ||
+    lower.includes("trailing bytes") ||
+    lower.includes("unexpected eof")
+  ) {
+    summary = "二进制容器不完整或已截断，请确认 .nshrec.zst 文件已完整导出。";
+  } else if (
+    lower.includes("invalid container magic") ||
+    lower.includes("invalid zstd data") ||
+    lower.includes("invalid block type") ||
+    lower.includes("window size too large") ||
+    lower.includes("fse accuracy") ||
+    lower.includes("match distance") ||
+    lower.includes("uncompressed length mismatch")
+  ) {
+    summary = "无法识别为有效的 NSH 压缩容器，请检查文件是否损坏或扩展名是否正确。";
+  } else if (
+    lower.includes("unsupported container major") ||
+    lower.includes("unsupported trace version") ||
+    lower.includes("unsupported browser payload") ||
+    lower.includes("unsupported compression")
+  ) {
+    summary = "文件协议版本或编码格式不受当前播放器支持（仅支持 v3 与 Legacy v2）。";
+  } else if (lower.includes("batches found in trace text")) {
+    summary = "未在文本中识别到有效的 nsh test --trace 批次记录。";
+  } else if (lower.includes("leaked charlen") || lower.includes("sensitive/redacted")) {
+    summary = "安全校验拦截：文件包含未脱敏的敏感输入长度字段，已拒绝加载。";
+  } else if (
+    err instanceof SyntaxError ||
+    lower.includes("json") ||
+    lower.includes("encoded data was not valid") ||
+    lower.includes("utf-8")
+  ) {
+    summary = "文件内容不是有效的 JSON 或 UTF-8 文本，可能是不受支持的格式或已损坏。";
+  } else if (
+    lower.includes("invalid trace") ||
+    lower.includes("invalid legacy v2") ||
+    lower.includes("invalid v2 trace") ||
+    lower.includes("malformed") ||
+    lower.includes("non-monotonic seq") ||
+    lower.includes("cycle detected") ||
+    lower.includes("tree depth exceeded") ||
+    lower.includes("node count exceeded") ||
+    lower.includes("out-of-bounds")
+  ) {
+    summary = "回放文件结构校验未通过，包含缺失字段或非法事件数据。";
+  }
+
+  return {
+    summary,
+    hint: DEFAULT_SUPPORTED_FORMATS_HINT,
+    detail,
+  };
+}
+
 class ReplayApp {
   constructor() {
     const shellNode = document.querySelector(".app-shell");
@@ -118,6 +198,8 @@ class ReplayApp {
     this.rafId = null;
     this.lastFrameTs = 0;
     this.playClockUs = 0;
+    this.isImporting = false;
+    this._dragDepth = 0;
 
     this.dom = {
       root: document.documentElement,
@@ -130,9 +212,22 @@ class ReplayApp {
       btnTheme: document.getElementById("btn-theme"),
       metaStrip: document.getElementById("meta-strip"),
       errorBanner: document.getElementById("error-banner"),
+      errorBannerSummary: document.getElementById("error-banner-summary"),
+      errorBannerHint: document.getElementById("error-banner-hint"),
+      errorBannerDetails: document.getElementById("error-banner-details"),
+      errorBannerRaw: document.getElementById("error-banner-raw"),
+      btnErrorRetry: document.getElementById("btn-error-retry"),
+      btnErrorDismiss: document.getElementById("btn-error-dismiss"),
+      manualCopyPanel: document.getElementById("manual-copy-panel"),
+      manualCopyTextarea: document.getElementById("manual-copy-textarea"),
+      btnManualCopySelect: document.getElementById("btn-manual-copy-select"),
+      btnManualCopyClose: document.getElementById("btn-manual-copy-close"),
       surfaceSwitcher: document.getElementById("surface-switcher"),
       stageSourceBadges: document.getElementById("stage-source-badges"),
       stageViewport: document.getElementById("stage-viewport"),
+      stageDropOverlay: document.getElementById("stage-drop-overlay"),
+      stageLoadingOverlay: document.getElementById("stage-loading-overlay"),
+      stageLoadingText: document.getElementById("stage-loading-text"),
       deviceWrap: document.getElementById("device-wrap"),
       offscreenCallout: document.getElementById("offscreen-callout"),
       stageEvidencePill: document.getElementById("stage-evidence-pill"),
@@ -168,6 +263,7 @@ class ReplayApp {
     this._syncThemeButtonLabel();
     this._bindEvents();
     this._loadEmbeddedDemos();
+    this._syncControlAvailability();
   }
 
   _syncThemeButtonLabel() {
@@ -175,23 +271,167 @@ class ReplayApp {
     this.dom.btnTheme.textContent = cur === "dark" ? "浅色模式" : "深色模式";
   }
 
-  _showToast(message) {
+  _showToast(message, tone = "default") {
     this.dom.toast.textContent = message;
+    this.dom.toast.classList.toggle("is-error", tone === "error");
     this.dom.toast.classList.add("is-visible");
     clearTimeout(this._toastTimer);
     this._toastTimer = setTimeout(() => {
       this.dom.toast.classList.remove("is-visible");
-    }, 2400);
+    }, tone === "error" ? 3200 : 2400);
   }
 
-  _showError(message) {
-    if (!message) {
+  _showError(errorInfo) {
+    if (!errorInfo) {
       this.dom.errorBanner.classList.remove("is-visible");
-      this.dom.errorBanner.textContent = "";
+      if (this.dom.errorBannerSummary) this.dom.errorBannerSummary.textContent = "";
+      if (this.dom.errorBannerRaw) this.dom.errorBannerRaw.textContent = "";
+      if (this.dom.errorBannerDetails) {
+        this.dom.errorBannerDetails.open = false;
+        this.dom.errorBannerDetails.hidden = true;
+      }
       return;
     }
-    this.dom.errorBanner.textContent = message;
+    const info =
+      typeof errorInfo === "string"
+        ? { summary: errorInfo, hint: DEFAULT_SUPPORTED_FORMATS_HINT, detail: "" }
+        : errorInfo;
+    if (this.dom.errorBannerSummary) {
+      this.dom.errorBannerSummary.textContent = info.summary || "导入失败：无法解析所选文件。";
+    }
+    if (this.dom.errorBannerHint) {
+      this.dom.errorBannerHint.textContent = info.hint || DEFAULT_SUPPORTED_FORMATS_HINT;
+    }
+    if (this.dom.errorBannerDetails && this.dom.errorBannerRaw) {
+      const detail = info.detail ? String(info.detail).trim() : "";
+      this.dom.errorBannerRaw.textContent = detail;
+      this.dom.errorBannerDetails.open = false;
+      this.dom.errorBannerDetails.hidden = !detail;
+    }
     this.dom.errorBanner.classList.add("is-visible");
+  }
+
+  _openManualCopyPanel(summary) {
+    if (!this.dom.manualCopyPanel || !this.dom.manualCopyTextarea) return;
+    this.dom.manualCopyTextarea.value = summary;
+    this.dom.manualCopyPanel.classList.add("is-visible");
+    this.dom.manualCopyTextarea.focus();
+    this.dom.manualCopyTextarea.select();
+    this.dom.manualCopyTextarea.setSelectionRange(0, summary.length);
+  }
+
+  _closeManualCopyPanel() {
+    if (!this.dom.manualCopyPanel) return;
+    this.dom.manualCopyPanel.classList.remove("is-visible");
+    if (this.dom.manualCopyTextarea) {
+      this.dom.manualCopyTextarea.value = "";
+    }
+  }
+
+  _setLoadingState(active, text = "正在离线解码文件...") {
+    if (!this.dom.stageLoadingOverlay) return;
+    if (this.dom.stageLoadingText) {
+      this.dom.stageLoadingText.textContent = text;
+    }
+    this.dom.stageLoadingOverlay.classList.toggle("is-visible", active);
+    this.dom.stageLoadingOverlay.setAttribute("aria-busy", String(Boolean(active)));
+  }
+
+  _nextFrame() {
+    return new Promise((resolve) => {
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => resolve());
+      } else {
+        setTimeout(resolve, 0);
+      }
+    });
+  }
+
+  _syncControlAvailability() {
+    const hasSession = Boolean(this.engine);
+    const busy = Boolean(this.isImporting);
+    const sessionDisabled = !hasSession || busy;
+
+    // Topbar
+    this.dom.btnImport.disabled = busy;
+    this.dom.sessionSelect.disabled = busy;
+    this.dom.btnClear.disabled = sessionDisabled;
+    this.dom.btnExportHtml.disabled = sessionDisabled;
+    this.dom.btnCopySummary.disabled = sessionDisabled;
+
+    // Stage toolbar
+    this.dom.btnZoomOut.disabled = sessionDisabled;
+    this.dom.btnZoomReset.disabled = sessionDisabled;
+    this.dom.btnZoomIn.disabled = sessionDisabled;
+    this.dom.btnWireframe.disabled = sessionDisabled;
+    this.dom.btnClipBoxes.disabled = sessionDisabled;
+    this.dom.btnOffscreenGhosts.disabled = sessionDisabled;
+    this.dom.btnTrails.disabled = sessionDisabled;
+
+    // Timeline controls
+    this.dom.btnPlay.disabled = sessionDisabled;
+    this.dom.btnSpeed05.disabled = sessionDisabled;
+    this.dom.btnSpeed1.disabled = sessionDisabled;
+    this.dom.btnSpeed2.disabled = sessionDisabled;
+    this.dom.btnSkipInactive.disabled = sessionDisabled;
+    this.dom.btnPrevBatch.disabled = sessionDisabled;
+    this.dom.btnNextBatch.disabled = sessionDisabled;
+    this.dom.btnBookmarkJump.disabled = sessionDisabled;
+    this.dom.tracksWrap.classList.toggle("is-disabled", sessionDisabled);
+
+    // Empty state import button if currently rendered
+    const emptyImportBtn = document.getElementById("btn-empty-import");
+    if (emptyImportBtn) emptyImportBtn.disabled = busy;
+  }
+
+  async _importFile(file) {
+    if (!file || this.isImporting) return;
+    this.isImporting = true;
+    this._syncControlAvailability();
+    this._setLoadingState(true, `正在离线解析 ${file.name}...`);
+    try {
+      // Yield a paint frame so the loading overlay renders before synchronous decode
+      await this._nextFrame();
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      const key = `local:${file.name}`;
+      if (!isNshrContainer(bytes) && (file.name.endsWith(".trace") || file.name.endsWith(".txt"))) {
+        const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        const v3 = importNshTestTraceText(text, "browser-local");
+        this.loadTraceObject(key, `${file.name} (Dev Trace L3)`, v3, bytes.length, {
+          format: "trace_l3",
+          compressedBytes: bytes.length,
+          uncompressedBytes: bytes.length,
+          ratio: 1,
+          savingsPct: 0,
+          decodeMs: 0,
+        });
+        this._showToast(`已首层脱敏导入 ${file.name} (Dev Trace L3)`);
+      } else {
+        const decoded = decodeAnyTraceArrayBuffer(bytes, DEFAULT_IMPORT_LIMITS.maxFileBytes);
+        this.loadTraceObject(
+          key,
+          file.name,
+          decoded.trace,
+          decoded.formatMeta.uncompressedBytes,
+          decoded.formatMeta
+        );
+        if (decoded.formatMeta.format === "nshrec.zst") {
+          this._showToast(
+            `已离线解压 ${file.name} (${formatBytes(decoded.formatMeta.compressedBytes)} → ${formatBytes(decoded.formatMeta.uncompressedBytes)}, ${decoded.formatMeta.ratio.toFixed(1)}×)`
+          );
+        } else {
+          this._showToast(`已导入 ${file.name}`);
+        }
+      }
+    } catch (err) {
+      this._showError(formatImportError(err));
+    } finally {
+      this.isImporting = false;
+      this._setLoadingState(false);
+      this._syncControlAvailability();
+      this.dom.fileInput.value = "";
+    }
   }
 
   _bindEvents() {
@@ -201,52 +441,81 @@ class ReplayApp {
       this._syncThemeButtonLabel();
     });
 
-    this.dom.btnImport.addEventListener("click", () => this.dom.fileInput.click());
+    this.dom.btnImport.addEventListener("click", () => {
+      if (!this.isImporting) this.dom.fileInput.click();
+    });
     this.dom.fileInput.addEventListener("change", async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
-      try {
-        const buf = await file.arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        const key = `local:${file.name}`;
-        if (!isNshrContainer(bytes) && (file.name.endsWith(".trace") || file.name.endsWith(".txt"))) {
-          const text = new TextDecoder("utf-8").decode(bytes);
-          const v3 = importNshTestTraceText(text, "browser-local");
-          this.loadTraceObject(key, `${file.name} (Dev Trace L3)`, v3, bytes.length, {
-            format: "trace_l3",
-            compressedBytes: bytes.length,
-            uncompressedBytes: bytes.length,
-            ratio: 1,
-            savingsPct: 0,
-            decodeMs: 0,
-          });
-          this._showToast(`已首层脱敏导入 ${file.name} (Dev Trace L3)`);
-        } else {
-          const decoded = decodeAnyTraceArrayBuffer(bytes, DEFAULT_IMPORT_LIMITS.maxFileBytes);
-          this.loadTraceObject(
-            key,
-            file.name,
-            decoded.trace,
-            decoded.formatMeta.uncompressedBytes,
-            decoded.formatMeta
-          );
-          if (decoded.formatMeta.format === "nshrec.zst") {
-            this._showToast(
-              `已离线解压 ${file.name} (${formatBytes(decoded.formatMeta.compressedBytes)} → ${formatBytes(decoded.formatMeta.uncompressedBytes)}, ${decoded.formatMeta.ratio.toFixed(1)}×)`
-            );
-          } else {
-            this._showToast(`已导入 ${file.name}`);
-          }
-        }
-      } catch (err) {
-        this._showError(`导入被拒绝：${err?.message || String(err)}`);
-      } finally {
-        this.dom.fileInput.value = "";
+      await this._importFile(file);
+    });
+
+    const hasDraggedFiles = (dt) => {
+      if (!dt) return false;
+      if (dt.files && dt.files.length > 0) return true;
+      return Array.from(dt.types || []).includes("Files");
+    };
+
+    this.dom.stageViewport.addEventListener("dragenter", (e) => {
+      if (this.isImporting || !hasDraggedFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      this._dragDepth += 1;
+      this.dom.stageViewport.classList.add("is-drag-over");
+    });
+
+    this.dom.stageViewport.addEventListener("dragover", (e) => {
+      if (this.isImporting || !hasDraggedFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      this.dom.stageViewport.classList.add("is-drag-over");
+    });
+
+    this.dom.stageViewport.addEventListener("dragleave", (e) => {
+      if (!this.dom.stageViewport.classList.contains("is-drag-over")) return;
+      this._dragDepth = Math.max(0, this._dragDepth - 1);
+      if (this._dragDepth === 0 || (e.relatedTarget && !this.dom.stageViewport.contains(e.relatedTarget))) {
+        this._dragDepth = 0;
+        this.dom.stageViewport.classList.remove("is-drag-over");
       }
     });
 
+    this.dom.stageViewport.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      this._dragDepth = 0;
+      this.dom.stageViewport.classList.remove("is-drag-over");
+      if (this.isImporting) return;
+      const file = e.dataTransfer?.files?.[0];
+      if (file) {
+        await this._importFile(file);
+      }
+    });
+
+    if (this.dom.btnErrorRetry) {
+      this.dom.btnErrorRetry.addEventListener("click", () => {
+        if (!this.isImporting) this.dom.fileInput.click();
+      });
+    }
+    if (this.dom.btnErrorDismiss) {
+      this.dom.btnErrorDismiss.addEventListener("click", () => {
+        this._showError(null);
+      });
+    }
+    if (this.dom.btnManualCopySelect) {
+      this.dom.btnManualCopySelect.addEventListener("click", () => {
+        if (!this.dom.manualCopyTextarea) return;
+        this.dom.manualCopyTextarea.focus();
+        this.dom.manualCopyTextarea.select();
+      });
+    }
+    if (this.dom.btnManualCopyClose) {
+      this.dom.btnManualCopyClose.addEventListener("click", () => {
+        this._closeManualCopyPanel();
+      });
+    }
+
     this.dom.sessionSelect.addEventListener("change", () => {
       const key = this.dom.sessionSelect.value;
+      if (!key) return;
       const entry = this.sessions.get(key);
       if (entry) {
         this.activateSession(key);
@@ -257,8 +526,12 @@ class ReplayApp {
       this.stopPlayback();
       this.engine = null;
       this.activeSessionKey = null;
+      this.activeFormatMeta = null;
       this.selectedNodeId = null;
+      this.dom.sessionSelect.value = "";
+      this._closeManualCopyPanel();
       this._showError(null);
+      this._syncControlAvailability();
       this._renderAll();
       this._renderTracks();
     });
@@ -370,12 +643,17 @@ class ReplayApp {
 
   _syncSessionSelect() {
     clear(this.dom.sessionSelect);
+    const placeholder = el("option", "", "请选择会话 / 示例...");
+    placeholder.value = "";
+    if (!this.activeSessionKey) placeholder.selected = true;
+    this.dom.sessionSelect.appendChild(placeholder);
     for (const [key, entry] of this.sessions.entries()) {
       const opt = el("option", "", entry.label);
       opt.value = key;
       if (key === this.activeSessionKey) opt.selected = true;
       this.dom.sessionSelect.appendChild(opt);
     }
+    this.dom.sessionSelect.value = this.activeSessionKey || "";
   }
 
   loadTraceObject(key, label, rawTrace, byteLength = null, formatMeta = null) {
@@ -391,6 +669,7 @@ class ReplayApp {
     if (!entry) return;
     this.stopPlayback();
     this._showError(null);
+    this._closeManualCopyPanel();
     this.activeSessionKey = key;
     this.engine = entry.engine;
     this.activeFormatMeta = entry.formatMeta;
@@ -407,6 +686,7 @@ class ReplayApp {
 
     this.currentIdx = this.engine.defaultStartIndex();
     this.playClockUs = this.engine.eventDisplayUs[this.currentIdx] ?? this.engine.startUs;
+    this._syncControlAvailability();
     this._renderTracks();
     this._renderAll();
   }
@@ -533,15 +813,50 @@ class ReplayApp {
     this.dom.btnPlay.classList.remove("btn-active");
   }
 
-  copyDiagnosticSummary() {
+  async copyDiagnosticSummary() {
     if (!this.engine) return;
     const snap = this.engine.stateAtIndex(this.currentIdx, this.activeSurfaceId);
     const summary = buildDiagnosticSummary(this.engine, snap, this.selectedNodeId);
     this.dom.btnCopySummary.setAttribute("data-last-summary", summary);
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(summary).catch(() => {});
+
+    let copied = false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(summary);
+        copied = true;
+      } catch {
+        copied = false;
+      }
     }
-    this._showToast("已复制脱敏诊断摘要");
+
+    if (!copied && typeof document.execCommand === "function") {
+      const ta = document.createElement("textarea");
+      ta.value = summary;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-9999px";
+      ta.style.left = "-9999px";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, summary.length);
+      try {
+        copied = document.execCommand("copy") === true;
+      } catch {
+        copied = false;
+      } finally {
+        ta.remove();
+      }
+    }
+
+    if (copied) {
+      this._closeManualCopyPanel();
+      this._showToast("已复制脱敏诊断摘要");
+    } else {
+      this._openManualCopyPanel(summary);
+      this._showToast("自动复制受限，请从下方手动复制脱敏摘要", "error");
+    }
   }
 
   exportStandaloneHtml() {
@@ -801,9 +1116,55 @@ class ReplayApp {
     this.dom.offscreenCallout.style.display = "none";
 
     if (!this.engine) {
-      this.dom.deviceWrap.appendChild(
-        el("div", "empty-state", "请选择内置 Demo 或导入本地 .nshrec.zst / .nshrec.json / .trace 文件。")
+      this.dom.deviceWrap.style.width = "";
+      this.dom.deviceWrap.style.height = "";
+      const empty = el("div", "empty-state");
+      empty.appendChild(el("div", "empty-state-title", "当前未加载回放会话"));
+      empty.appendChild(
+        el(
+          "div",
+          "empty-state-desc",
+          "将 .nshrec.zst、.nshrec.json 或 .trace 文件拖放到此处，或通过下方按钮导入本地文件 / 重新打开内置示例。"
+        )
       );
+      const actions = el("div", "empty-state-actions");
+      const importBtn = el("button", "btn btn-primary", "导入本地文件");
+      importBtn.id = "btn-empty-import";
+      importBtn.type = "button";
+      importBtn.disabled = this.isImporting;
+      importBtn.addEventListener("click", () => {
+        if (!this.isImporting) this.dom.fileInput.click();
+      });
+      actions.appendChild(importBtn);
+
+      const sessionEntries = Array.from(this.sessions.entries());
+      if (sessionEntries.length > 0) {
+        const [firstKey] = sessionEntries[0];
+        const demoBtn = el("button", "btn", "重新打开内置示例");
+        demoBtn.id = "btn-empty-load-demo";
+        demoBtn.type = "button";
+        demoBtn.dataset.demoKey = firstKey;
+        demoBtn.addEventListener("click", () => this.activateSession(firstKey));
+        actions.appendChild(demoBtn);
+      }
+      empty.appendChild(actions);
+
+      if (sessionEntries.length > 1) {
+        const quickRow = el("div", "empty-state-demos");
+        for (const [key, entry] of sessionEntries.slice(0, 4)) {
+          const shortLabel = entry.label.split("·")[0]?.trim() || entry.label;
+          const qBtn = el("button", "btn btn-ghost empty-state-demo-btn", shortLabel);
+          qBtn.type = "button";
+          qBtn.title = entry.label;
+          qBtn.dataset.demoKey = key;
+          qBtn.addEventListener("click", () => this.activateSession(key));
+          quickRow.appendChild(qBtn);
+        }
+        empty.appendChild(quickRow);
+      }
+
+      this.dom.deviceWrap.appendChild(empty);
+      this.dom.stageEvidencePill.className = "pill pill-unknown";
       this.dom.stageEvidencePill.textContent = "未加载";
       return;
     }
@@ -1053,7 +1414,10 @@ class ReplayApp {
 
   _renderInspector() {
     clear(this.dom.inspectorScroll);
-    if (!this.engine) return;
+    if (!this.engine) {
+      this.dom.treeCountBadge.textContent = "0";
+      return;
+    }
 
     const snap = this.engine.stateAtIndex(this.currentIdx, this.activeSurfaceId);
     const layout = computeLayout(snap);
@@ -1294,10 +1658,12 @@ class ReplayApp {
 
   _updatePlayhead() {
     if (!this.engine || this.engine.events.length === 0) {
+      this.dom.playheadLine.style.display = "none";
       this.dom.timeReadout.textContent = "0.00 s / 0.00 s";
       this.dom.timeSub.textContent = "seq #0";
       return;
     }
+    this.dom.playheadLine.style.display = "";
     const ev = this.engine.events[this.currentIdx];
     const tUs = this.engine.eventDisplayUs[this.currentIdx] ?? this.engine.startUs;
     const pct = Math.max(0, Math.min(100, ((tUs - this.engine.startUs) / this.engine.durationUs) * 100));

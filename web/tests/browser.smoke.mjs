@@ -12,21 +12,28 @@ const legacyZstPath = path.join(rootDir, "real-macos-demo.nshrec.zst");
 const artifactsDir = path.join(rootDir, "artifacts");
 
 function findCachedChromium() {
-  const cacheRoot = path.join(os.homedir(), "Library", "Caches", "ms-playwright");
-  if (!fs.existsSync(cacheRoot)) return undefined;
-  const dirs = fs
-    .readdirSync(cacheRoot)
-    .filter((d) => d.startsWith("chromium-"))
-    .sort()
-    .reverse();
-  for (const dir of dirs) {
-    const candidates = [
-      path.join(cacheRoot, dir, "chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
-      path.join(cacheRoot, dir, "chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
-      path.join(cacheRoot, dir, "chrome-mac-arm64", "Chromium.app", "Contents", "MacOS", "Chromium"),
-    ];
-    for (const c of candidates) {
-      if (fs.existsSync(c)) return c;
+  const cacheRoots = [
+    path.join(os.homedir(), "Library", "Caches", "ms-playwright"),
+    path.join(os.homedir(), ".cache", "ms-playwright"),
+  ];
+  for (const cacheRoot of cacheRoots) {
+    if (!fs.existsSync(cacheRoot)) continue;
+    const dirs = fs
+      .readdirSync(cacheRoot)
+      .filter((d) => d.startsWith("chromium-"))
+      .sort()
+      .reverse();
+    for (const dir of dirs) {
+      const candidates = [
+        path.join(cacheRoot, dir, "chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
+        path.join(cacheRoot, dir, "chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
+        path.join(cacheRoot, dir, "chrome-mac-arm64", "Chromium.app", "Contents", "MacOS", "Chromium"),
+        path.join(cacheRoot, dir, "chrome-linux64", "chrome"),
+        path.join(cacheRoot, dir, "chrome-linux", "chrome"),
+      ];
+      for (const c of candidates) {
+        if (fs.existsSync(c)) return c;
+      }
     }
   }
   return undefined;
@@ -117,9 +124,94 @@ async function run() {
   await page.click('.surface-tab[data-surface-id="1"]');
   await page.waitForTimeout(80);
 
-  // 3. Tree Outline + Offscreen filter + Ghost outline
+  // 3. Tree Outline + Search focus + Collapse toggle + Empty state + Offscreen filter + Ghost outline
   await page.click("#tab-tree");
   await page.waitForSelector("#tree-outline-list");
+  assert.equal(
+    await page.locator("#inspector-scroll").evaluate((el) => el.classList.contains("is-tree-mode")),
+    true,
+    "#inspector-scroll must have .is-tree-mode when Tree tab is active"
+  );
+
+  // 3a. Collapse toggle must hide descendants without changing selected node, then expand back
+  const initialRowCount = await page.locator("#tree-outline-list .tree-row").count();
+  assert.ok(initialRowCount > 1, `Expected multiple tree rows, got ${initialRowCount}`);
+  const selectedBeforeCollapse = await page.evaluate(() => window.__nshReplayApp.selectedNodeId);
+  const firstToggle = page.locator("#tree-outline-list .tree-caret.is-toggle").first();
+  assert.equal(await firstToggle.count(), 1, "Expected at least one collapsible parent caret");
+  await firstToggle.click();
+  await page.waitForTimeout(40);
+  const collapsedRowCount = await page.locator("#tree-outline-list .tree-row").count();
+  assert.ok(
+    collapsedRowCount < initialRowCount,
+    `Collapsing parent must hide descendants (${collapsedRowCount} < ${initialRowCount})`
+  );
+  assert.equal(
+    await page.evaluate(() => window.__nshReplayApp.selectedNodeId),
+    selectedBeforeCollapse,
+    "Clicking collapse caret must not change selectedNodeId"
+  );
+  await page.locator("#tree-outline-list .tree-caret.is-toggle").first().click();
+  await page.waitForTimeout(40);
+  assert.equal(
+    await page.locator("#tree-outline-list .tree-row").count(),
+    initialRowCount,
+    "Expanding parent must restore original tree row count"
+  );
+
+  // 3b. Continuous multi-character typing in .tree-search-input must keep focus and DOM identity
+  const searchInput = page.locator(".tree-search-input");
+  await searchInput.click();
+  await page.evaluate(() => {
+    window.__treeSearchInputRef = document.querySelector(".tree-search-input");
+  });
+  await page.keyboard.type("70", { delay: 15 });
+  await page.waitForTimeout(40);
+  const searchCheck = await page.evaluate(() => {
+    const input = document.querySelector(".tree-search-input");
+    return {
+      sameNode: input === window.__treeSearchInputRef,
+      focused: document.activeElement === input,
+      value: input?.value ?? "",
+    };
+  });
+  assert.equal(searchCheck.sameNode, true, ".tree-search-input DOM node must remain mounted across typing");
+  assert.equal(searchCheck.focused, true, ".tree-search-input must keep focus across multi-character typing");
+  assert.equal(searchCheck.value, "70", "Expected full typed query '70'");
+  assert.equal(
+    await page.locator('.tree-row[data-tree-node-id="70"]').count(),
+    1,
+    "Searching '70' must show node #70"
+  );
+
+  // 3c. Empty state + reset button
+  await page.keyboard.type("_no_match_xyz", { delay: 10 });
+  await page.waitForTimeout(40);
+  const emptyFocusCheck = await page.evaluate(() => ({
+    sameNode: document.querySelector(".tree-search-input") === window.__treeSearchInputRef,
+    focused: document.activeElement === window.__treeSearchInputRef,
+    value: document.querySelector(".tree-search-input")?.value ?? "",
+  }));
+  assert.equal(emptyFocusCheck.sameNode, true, ".tree-search-input must remain mounted when entering empty state");
+  assert.equal(emptyFocusCheck.focused, true, ".tree-search-input must remain focused when entering empty state");
+  assert.equal(emptyFocusCheck.value, "70_no_match_xyz");
+  assert.equal(await page.locator("#tree-outline-list .tree-empty").isVisible(), true, "Empty state panel must be visible");
+  assert.equal(await page.locator("#tree-outline-list .tree-row").count(), 0, "Zero tree rows expected for unmatched query");
+  await page.click("#tree-outline-list .tree-empty button");
+  await page.waitForTimeout(40);
+  assert.equal(await searchInput.inputValue(), "", "Empty-state reset must clear search input");
+  assert.equal(
+    await page.evaluate(() => window.__nshReplayApp.treeFilter),
+    "all",
+    "Empty-state reset must reset treeFilter to 'all'"
+  );
+  assert.equal(
+    await page.locator("#tree-outline-list .tree-row").count(),
+    initialRowCount,
+    "Empty-state reset must restore all tree rows"
+  );
+
+  // 3d. Offscreen filter + Ghost outline
   await page.click('.filter-pill[data-tree-filter="offscreen"]');
   await page.waitForTimeout(80);
   const row70 = page.locator('.tree-row[data-tree-node-id="70"]');
@@ -133,6 +225,11 @@ async function run() {
 
   // 4. Dark mode + Scroll swipe trail frame
   await page.click("#btn-tree-open-detail");
+  assert.equal(
+    await page.locator("#inspector-scroll").evaluate((el) => el.classList.contains("is-tree-mode")),
+    false,
+    "#inspector-scroll must remove .is-tree-mode when returning to Inspector tab"
+  );
   await page.click("#btn-offscreen-ghosts");
   await page.click("#btn-theme");
   await page.evaluate(() => {

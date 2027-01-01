@@ -9,24 +9,79 @@ const rootDir = path.resolve(__dirname, "../..");
 const htmlPath = path.join(rootDir, "nsh-replay.html");
 const demoZstPath = path.join(rootDir, "demo.nshrec.zst");
 const legacyZstPath = path.join(rootDir, "real-macos-demo.nshrec.zst");
-const artifactsDir = path.join(rootDir, "artifacts");
+const artifactsDir = process.env.NSH_REPLAY_ARTIFACTS_DIR
+  ? path.resolve(process.env.NSH_REPLAY_ARTIFACTS_DIR)
+  : process.env.CI
+    ? path.join(os.tmpdir(), "nsh-replay-smoke-artifacts")
+    : path.join(rootDir, "artifacts");
 
-function findCachedChromium() {
-  const cacheRoot = path.join(os.homedir(), "Library", "Caches", "ms-playwright");
-  if (!fs.existsSync(cacheRoot)) return undefined;
-  const dirs = fs
-    .readdirSync(cacheRoot)
-    .filter((d) => d.startsWith("chromium-"))
-    .sort()
-    .reverse();
-  for (const dir of dirs) {
-    const candidates = [
+function getPlaywrightCacheRoots() {
+  const roots = [];
+  const customPath = process.env.PLAYWRIGHT_BROWSERS_PATH?.trim();
+  if (customPath && customPath !== "0") {
+    roots.push(path.resolve(customPath));
+  }
+
+  const home = os.homedir();
+  if (process.platform === "darwin") {
+    roots.push(path.join(home, "Library", "Caches", "ms-playwright"));
+  } else if (process.platform === "win32") {
+    if (process.env.LOCALAPPDATA) {
+      roots.push(path.join(process.env.LOCALAPPDATA, "ms-playwright"));
+    }
+    roots.push(path.join(home, "AppData", "Local", "ms-playwright"));
+  } else {
+    if (process.env.XDG_CACHE_HOME) {
+      roots.push(path.join(process.env.XDG_CACHE_HOME, "ms-playwright"));
+    }
+    roots.push(path.join(home, ".cache", "ms-playwright"));
+  }
+
+  return [...new Set(roots)];
+}
+
+function getChromiumCandidatePaths(cacheRoot, dir) {
+  if (process.platform === "darwin") {
+    return [
       path.join(cacheRoot, dir, "chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
+      path.join(cacheRoot, dir, "chrome-mac-x64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
       path.join(cacheRoot, dir, "chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
       path.join(cacheRoot, dir, "chrome-mac-arm64", "Chromium.app", "Contents", "MacOS", "Chromium"),
+      path.join(cacheRoot, dir, "chrome-mac-x64", "Chromium.app", "Contents", "MacOS", "Chromium"),
     ];
-    for (const c of candidates) {
-      if (fs.existsSync(c)) return c;
+  }
+  if (process.platform === "win32") {
+    return [
+      path.join(cacheRoot, dir, "chrome-win64", "chrome.exe"),
+      path.join(cacheRoot, dir, "chrome-win", "chrome.exe"),
+    ];
+  }
+  return [
+    path.join(cacheRoot, dir, "chrome-linux64", "chrome"),
+    path.join(cacheRoot, dir, "chrome-linux", "chrome"),
+  ];
+}
+
+function findCachedChromium() {
+  const envExecutable = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?.trim();
+  if (envExecutable && fs.existsSync(envExecutable)) {
+    return envExecutable;
+  }
+
+  for (const cacheRoot of getPlaywrightCacheRoots()) {
+    if (!fs.existsSync(cacheRoot)) continue;
+    const dirs = fs
+      .readdirSync(cacheRoot)
+      .filter((d) => d.startsWith("chromium-"))
+      .sort((a, b) => {
+        const revA = Number.parseInt(a.slice("chromium-".length), 10) || 0;
+        const revB = Number.parseInt(b.slice("chromium-".length), 10) || 0;
+        return revB - revA;
+      });
+    for (const dir of dirs) {
+      for (const candidate of getChromiumCandidatePaths(cacheRoot, dir)) {
+        if (fs.existsSync(candidate)) return candidate;
+      }
     }
   }
   return undefined;

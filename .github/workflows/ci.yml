@@ -5,9 +5,22 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  verify:
-    runs-on: ubuntu-latest
+  rust:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
 
@@ -17,15 +30,32 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
       - name: Run Rust workspace clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run Rust workspace tests
         run: cargo test --workspace
+
+      - name: Run Windows UIA clippy (-D warnings)
+        if: matrix.os == 'windows-latest'
+        run: cargo clippy --workspace --all-targets --features nsh-replay-recorder/windows-uia -- -D warnings
+
+      - name: Run Windows UIA tests
+        if: matrix.os == 'windows-latest'
+        run: cargo test --workspace --features nsh-replay-recorder/windows-uia
+
+  web:
+    name: Web & Browser Smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT_VERSION: "1.52.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Run L1 TSX SDK unit tests (Node)
         run: node --test packages/nsh-replay/tests/*.test.mjs
@@ -44,3 +74,39 @@ jobs:
             echo "ERROR: Personal absolute path detected in tracked files."
             exit 1
           fi
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+
+      - name: Install playwright-core and Chromium
+        run: |
+          npm install --no-save --no-package-lock "playwright-core@${PLAYWRIGHT_VERSION}"
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" = "true" ]; then
+            ./node_modules/.bin/playwright-core install-deps chromium
+          else
+            ./node_modules/.bin/playwright-core install --with-deps chromium
+          fi
+
+      - name: Run headless Chromium browser smoke test
+        run: |
+          node web/tests/browser.smoke.mjs
+          git diff --exit-code artifacts
+
+  verify:
+    name: verify
+    needs: [rust, web]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify all required jobs succeeded
+        run: |
+          if [ "${{ needs.rust.result }}" != "success" ] || [ "${{ needs.web.result }}" != "success" ]; then
+            echo "CI failed: rust=${{ needs.rust.result }}, web=${{ needs.web.result }}"
+            exit 1
+          fi
+          echo "All required CI checks passed."

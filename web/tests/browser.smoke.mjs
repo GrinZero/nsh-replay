@@ -189,6 +189,153 @@ async function run() {
   assert.ok(!exportedHtml.includes("CANARY_SUPER_LOOI_PRIVATE_KEY_90210"));
   fs.unlinkSync(exportedTmp);
 
+  // 8. Keyboard shortcuts, timeline slider focus/ARIA, input suppression, and cleared-engine safety
+  const expectedTitleIds = [
+    "#btn-play",
+    "#btn-speed-05",
+    "#btn-speed-1",
+    "#btn-speed-2",
+    "#btn-skip-inactive",
+    "#btn-prev-batch",
+    "#btn-next-batch",
+    "#btn-bookmark-jump",
+  ];
+  for (const sel of expectedTitleIds) {
+    const title = await page.locator(sel).getAttribute("title");
+    assert.ok(title && title.length > 0, `Expected shortcut hint title on ${sel}`);
+  }
+
+  const tracksWrap = page.locator("#tracks-wrap");
+  assert.equal(await tracksWrap.getAttribute("tabindex"), "0", "#tracks-wrap must be focusable");
+  assert.equal(await tracksWrap.getAttribute("role"), "slider", "#tracks-wrap must have role=slider");
+  assert.ok((await tracksWrap.getAttribute("aria-label"))?.length > 0, "#tracks-wrap must have aria-label");
+  await tracksWrap.focus();
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.id),
+    "tracks-wrap",
+    "#tracks-wrap must accept keyboard focus"
+  );
+
+  const initialState = await page.evaluate(() => ({
+    idx: window.__nshReplayApp.currentIdx,
+    total: window.__nshReplayApp.engine.events.length,
+    ariaMin: document.getElementById("tracks-wrap").getAttribute("aria-valuemin"),
+    ariaMax: document.getElementById("tracks-wrap").getAttribute("aria-valuemax"),
+    ariaNow: document.getElementById("tracks-wrap").getAttribute("aria-valuenow"),
+  }));
+  assert.equal(initialState.ariaMin, "0");
+  assert.equal(initialState.ariaMax, String(initialState.total - 1));
+  assert.equal(initialState.ariaNow, String(initialState.idx));
+
+  // Home / End / ArrowRight / ArrowLeft
+  await page.keyboard.press("Home");
+  assert.equal(await page.evaluate(() => window.__nshReplayApp.currentIdx), 0, "Home must seek to index 0");
+  assert.equal(await tracksWrap.getAttribute("aria-valuenow"), "0");
+
+  await page.keyboard.press("ArrowRight");
+  const afterRight = await page.evaluate(() => window.__nshReplayApp.currentIdx);
+  assert.ok(afterRight > 0, `ArrowRight must advance structural frame, got ${afterRight}`);
+  assert.equal(await tracksWrap.getAttribute("aria-valuenow"), String(afterRight));
+
+  await page.keyboard.press("ArrowLeft");
+  const afterLeft = await page.evaluate(() => window.__nshReplayApp.currentIdx);
+  assert.ok(afterLeft < afterRight, `ArrowLeft must step back structural frame, got ${afterLeft} vs ${afterRight}`);
+
+  await page.keyboard.press("End");
+  assert.equal(
+    await page.evaluate(() => window.__nshReplayApp.currentIdx),
+    initialState.total - 1,
+    "End must seek to last event"
+  );
+  assert.equal(await tracksWrap.getAttribute("aria-valuenow"), String(initialState.total - 1));
+
+  // B jumps to next bookmark
+  await page.keyboard.press("Home");
+  await page.keyboard.press("b");
+  const bookmarkIdx = await page.evaluate(() => window.__nshReplayApp.currentIdx);
+  const expectedBookmarkIdx = await page.evaluate(() => window.__nshReplayApp.engine.bookmarks[0]?.idx ?? -1);
+  assert.equal(bookmarkIdx, expectedBookmarkIdx, "B must jump to next bookmark");
+
+  // 1 / 2 / 3 switch playback speed and sync active button state
+  await page.keyboard.press("1");
+  assert.equal(await page.evaluate(() => window.__nshReplayApp.speed), 0.5);
+  assert.equal(await page.locator("#btn-speed-05").evaluate((el) => el.classList.contains("btn-active")), true);
+  await page.keyboard.press("3");
+  assert.equal(await page.evaluate(() => window.__nshReplayApp.speed), 2);
+  assert.equal(await page.locator("#btn-speed-2").evaluate((el) => el.classList.contains("btn-active")), true);
+  await page.keyboard.press("2");
+  assert.equal(await page.evaluate(() => window.__nshReplayApp.speed), 1);
+  assert.equal(await page.locator("#btn-speed-1").evaluate((el) => el.classList.contains("btn-active")), true);
+
+  // Modifier keys must be ignored
+  await page.keyboard.press("Control+1");
+  assert.equal(await page.evaluate(() => window.__nshReplayApp.speed), 1, "Ctrl+1 must be ignored");
+
+  // S toggles skipInactive
+  const skipBefore = await page.evaluate(() => window.__nshReplayApp.skipInactive);
+  await page.keyboard.press("s");
+  assert.equal(await page.evaluate(() => window.__nshReplayApp.skipInactive), !skipBefore, "S must toggle skipInactive");
+  await page.keyboard.press("S");
+  assert.equal(await page.evaluate(() => window.__nshReplayApp.skipInactive), skipBefore, "Shift+S must toggle skipInactive back");
+
+  // Space toggles play/pause without double-toggling when #btn-play is focused
+  await page.keyboard.press("Home");
+  await page.locator("#btn-play").focus();
+  await page.keyboard.press("Space");
+  assert.equal(await page.evaluate(() => window.__nshReplayApp.playing), true, "Space on focused #btn-play must start playback once");
+  await page.keyboard.press("Space");
+  assert.equal(await page.evaluate(() => window.__nshReplayApp.playing), false, "Second Space on focused #btn-play must pause playback once");
+
+  // Shortcuts must be suppressed when focus is inside #session-select
+  await page.keyboard.press("Home");
+  await page.locator("#session-select").focus();
+  const stateBeforeSelect = await page.evaluate(() => ({
+    playing: window.__nshReplayApp.playing,
+    speed: window.__nshReplayApp.speed,
+    skipInactive: window.__nshReplayApp.skipInactive,
+    idx: window.__nshReplayApp.currentIdx,
+  }));
+  await page.keyboard.press("1");
+  await page.keyboard.press("s");
+  await page.keyboard.press("b");
+  const stateAfterSelect = await page.evaluate(() => ({
+    playing: window.__nshReplayApp.playing,
+    speed: window.__nshReplayApp.speed,
+    skipInactive: window.__nshReplayApp.skipInactive,
+    idx: window.__nshReplayApp.currentIdx,
+  }));
+  assert.deepEqual(stateAfterSelect, stateBeforeSelect, "Shortcuts must be ignored when #session-select is focused");
+
+  // Shortcuts must be suppressed when focus is inside .tree-search
+  await page.click("#tab-tree");
+  await page.waitForSelector(".tree-search");
+  const stateBeforeSearch = await page.evaluate(() => ({
+    playing: window.__nshReplayApp.playing,
+    speed: window.__nshReplayApp.speed,
+    skipInactive: window.__nshReplayApp.skipInactive,
+    idx: window.__nshReplayApp.currentIdx,
+  }));
+  for (const key of ["1", "s", "b", "Space", "ArrowRight"]) {
+    await page.locator(".tree-search").focus();
+    await page.keyboard.press(key);
+  }
+  const stateAfterSearch = await page.evaluate(() => ({
+    playing: window.__nshReplayApp.playing,
+    speed: window.__nshReplayApp.speed,
+    skipInactive: window.__nshReplayApp.skipInactive,
+    idx: window.__nshReplayApp.currentIdx,
+  }));
+  assert.deepEqual(stateAfterSearch, stateBeforeSearch, "Shortcuts must be ignored when .tree-search is focused");
+
+  // Clearing session (#btn-clear) must guard null engine on all shortcuts and reset slider ARIA
+  await page.click("#btn-clear");
+  await tracksWrap.focus();
+  for (const key of ["Space", "ArrowLeft", "ArrowRight", "Home", "End", "1", "2", "3", "s", "b"]) {
+    await page.keyboard.press(key);
+  }
+  assert.equal(await tracksWrap.getAttribute("aria-valuemax"), "0");
+  assert.equal(await tracksWrap.getAttribute("aria-valuenow"), "0");
+
   assert.equal(externalRequests.length, 0, `External requests blocked: ${externalRequests.join(", ")}`);
   assert.equal(consoleErrors.length, 0, `Console errors: ${consoleErrors.join("; ")}`);
   assert.equal(pageErrors.length, 0, `Page errors: ${pageErrors.join("; ")}`);

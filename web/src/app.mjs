@@ -294,32 +294,80 @@ class ReplayApp {
     this.dom.tabInspector.addEventListener("click", () => this.setInspectorTab("inspector"));
     this.dom.tabTree.addEventListener("click", () => this.setInspectorTab("tree"));
 
-    this.dom.btnPlay.addEventListener("click", () => {
-      if (this.playing) this.stopPlayback();
-      else this.startPlayback();
-    });
+    this.dom.btnPlay.addEventListener("click", () => this.togglePlayback());
 
-    const bindSpeed = (btn, val) => {
-      btn.addEventListener("click", () => {
-        this.speed = val;
-        [this.dom.btnSpeed05, this.dom.btnSpeed1, this.dom.btnSpeed2].forEach((b) =>
-          b.classList.remove("btn-active")
-        );
-        btn.classList.add("btn-active");
-      });
-    };
-    bindSpeed(this.dom.btnSpeed05, 0.5);
-    bindSpeed(this.dom.btnSpeed1, 1);
-    bindSpeed(this.dom.btnSpeed2, 2);
+    this.dom.btnSpeed05.addEventListener("click", () => this.setSpeed(0.5));
+    this.dom.btnSpeed1.addEventListener("click", () => this.setSpeed(1));
+    this.dom.btnSpeed2.addEventListener("click", () => this.setSpeed(2));
 
-    this.dom.btnSkipInactive.addEventListener("click", () => {
-      this.skipInactive = !this.skipInactive;
-      this.dom.btnSkipInactive.classList.toggle("btn-active", this.skipInactive);
-    });
+    this.dom.btnSkipInactive.addEventListener("click", () => this.toggleSkipInactive());
 
     this.dom.btnPrevBatch.addEventListener("click", () => this.stepStructural(-1));
     this.dom.btnNextBatch.addEventListener("click", () => this.stepStructural(1));
     this.dom.btnBookmarkJump.addEventListener("click", () => this.jumpNextBookmark());
+
+    window.addEventListener("keydown", (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+      const target = e.target;
+      if (target instanceof Element) {
+        const tag = target.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) {
+          return;
+        }
+      }
+      if (!this.engine || this.engine.events.length === 0) return;
+
+      if (e.code === "Space" || e.key === " ") {
+        e.preventDefault();
+        if (!e.repeat) this.togglePlayback();
+        return;
+      }
+
+      switch (e.key) {
+        case "ArrowLeft":
+          e.preventDefault();
+          this.stepStructural(-1);
+          break;
+        case "ArrowRight":
+          e.preventDefault();
+          this.stepStructural(1);
+          break;
+        case "Home":
+          e.preventDefault();
+          this.stopPlayback();
+          this.seekToIndex(0);
+          break;
+        case "End":
+          e.preventDefault();
+          this.stopPlayback();
+          this.seekToIndex(this.engine.events.length - 1);
+          break;
+        case "1":
+          e.preventDefault();
+          this.setSpeed(0.5);
+          break;
+        case "2":
+          e.preventDefault();
+          this.setSpeed(1);
+          break;
+        case "3":
+          e.preventDefault();
+          this.setSpeed(2);
+          break;
+        case "s":
+        case "S":
+          e.preventDefault();
+          if (!e.repeat) this.toggleSkipInactive();
+          break;
+        case "b":
+        case "B":
+          e.preventDefault();
+          if (!e.repeat) this.jumpNextBookmark();
+          break;
+        default:
+          break;
+      }
+    });
 
     // Timeline scrubbing
     let scrubbing = false;
@@ -425,6 +473,30 @@ class ReplayApp {
   setZoom(val) {
     this.zoom = Math.max(0.35, Math.min(1.8, Math.round(val * 100) / 100));
     this._renderCanvas();
+  }
+
+  setSpeed(val) {
+    const speedBtns = [
+      [0.5, this.dom.btnSpeed05],
+      [1, this.dom.btnSpeed1],
+      [2, this.dom.btnSpeed2],
+    ];
+    const match = speedBtns.find(([v]) => v === val);
+    if (!match) return;
+    this.speed = val;
+    for (const [, btn] of speedBtns) {
+      btn.classList.toggle("btn-active", btn === match[1]);
+    }
+  }
+
+  toggleSkipInactive() {
+    this.skipInactive = !this.skipInactive;
+    this.dom.btnSkipInactive.classList.toggle("btn-active", this.skipInactive);
+  }
+
+  togglePlayback() {
+    if (this.playing) this.stopPlayback();
+    else this.startPlayback();
   }
 
   setInspectorTab(tab) {
@@ -1296,6 +1368,9 @@ class ReplayApp {
     if (!this.engine || this.engine.events.length === 0) {
       this.dom.timeReadout.textContent = "0.00 s / 0.00 s";
       this.dom.timeSub.textContent = "seq #0";
+      this.dom.tracksWrap.setAttribute("aria-valuemin", "0");
+      this.dom.tracksWrap.setAttribute("aria-valuemax", "0");
+      this.dom.tracksWrap.setAttribute("aria-valuenow", "0");
       return;
     }
     const ev = this.engine.events[this.currentIdx];
@@ -1309,6 +1384,9 @@ class ReplayApp {
       this.dom.timeReadout.textContent = `${formatSec(tUs, this.engine.startUs)} / ${formatSec(this.engine.endUs, this.engine.startUs)}`;
     }
     this.dom.timeSub.textContent = `seq #${ev?.seq ?? 0} · s${this.activeSurfaceId} · ${ev?.kind || ""}`;
+    this.dom.tracksWrap.setAttribute("aria-valuemin", "0");
+    this.dom.tracksWrap.setAttribute("aria-valuemax", String(Math.max(0, this.engine.events.length - 1)));
+    this.dom.tracksWrap.setAttribute("aria-valuenow", String(this.currentIdx));
   }
 }
 

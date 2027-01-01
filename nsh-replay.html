@@ -1601,16 +1601,16 @@ body {
     <footer class="timeline-pane">
       <div class="timeline-controls">
         <div class="ctrl-group">
-          <button id="btn-play" class="btn btn-primary" type="button">播放</button>
-          <button id="btn-speed-05" class="btn btn-ghost" type="button">0.5×</button>
-          <button id="btn-speed-1" class="btn btn-active" type="button">1×</button>
-          <button id="btn-speed-2" class="btn btn-ghost" type="button">2×</button>
-          <button id="btn-skip-inactive" class="btn btn-active" type="button">Skip Inactive</button>
+          <button id="btn-play" class="btn btn-primary" type="button" title="播放 / 暂停 (Space)">播放</button>
+          <button id="btn-speed-05" class="btn btn-ghost" type="button" title="0.5× 倍速 (1)">0.5×</button>
+          <button id="btn-speed-1" class="btn btn-active" type="button" title="1× 倍速 (2)">1×</button>
+          <button id="btn-speed-2" class="btn btn-ghost" type="button" title="2× 倍速 (3)">2×</button>
+          <button id="btn-skip-inactive" class="btn btn-active" type="button" title="跳过静默片段 (S)">Skip Inactive</button>
         </div>
         <div class="ctrl-group">
-          <button id="btn-prev-batch" class="btn" type="button">上一结构帧</button>
-          <button id="btn-next-batch" class="btn" type="button">下一结构帧</button>
-          <button id="btn-bookmark-jump" class="btn" type="button">跳转问题标记</button>
+          <button id="btn-prev-batch" class="btn" type="button" title="上一结构帧 (←)">上一结构帧</button>
+          <button id="btn-next-batch" class="btn" type="button" title="下一结构帧 (→)">下一结构帧</button>
+          <button id="btn-bookmark-jump" class="btn" type="button" title="跳转问题标记 (B)">跳转问题标记</button>
         </div>
         <div class="ctrl-group">
           <span id="time-readout" class="time-readout">0.00 s / 0.00 s</span>
@@ -1618,7 +1618,16 @@ body {
         </div>
       </div>
 
-      <div id="tracks-wrap" class="tracks-wrap">
+      <div
+        id="tracks-wrap"
+        class="tracks-wrap"
+        tabindex="0"
+        role="slider"
+        aria-label="回放时间轴"
+        aria-valuemin="0"
+        aria-valuemax="0"
+        aria-valuenow="0"
+      >
         <div id="playhead-line" class="playhead-line"></div>
         <div class="track-row">
           <span class="track-label">交互 / 触摸轨</span>
@@ -4697,32 +4706,80 @@ class ReplayApp {
     this.dom.tabInspector.addEventListener("click", () => this.setInspectorTab("inspector"));
     this.dom.tabTree.addEventListener("click", () => this.setInspectorTab("tree"));
 
-    this.dom.btnPlay.addEventListener("click", () => {
-      if (this.playing) this.stopPlayback();
-      else this.startPlayback();
-    });
+    this.dom.btnPlay.addEventListener("click", () => this.togglePlayback());
 
-    const bindSpeed = (btn, val) => {
-      btn.addEventListener("click", () => {
-        this.speed = val;
-        [this.dom.btnSpeed05, this.dom.btnSpeed1, this.dom.btnSpeed2].forEach((b) =>
-          b.classList.remove("btn-active")
-        );
-        btn.classList.add("btn-active");
-      });
-    };
-    bindSpeed(this.dom.btnSpeed05, 0.5);
-    bindSpeed(this.dom.btnSpeed1, 1);
-    bindSpeed(this.dom.btnSpeed2, 2);
+    this.dom.btnSpeed05.addEventListener("click", () => this.setSpeed(0.5));
+    this.dom.btnSpeed1.addEventListener("click", () => this.setSpeed(1));
+    this.dom.btnSpeed2.addEventListener("click", () => this.setSpeed(2));
 
-    this.dom.btnSkipInactive.addEventListener("click", () => {
-      this.skipInactive = !this.skipInactive;
-      this.dom.btnSkipInactive.classList.toggle("btn-active", this.skipInactive);
-    });
+    this.dom.btnSkipInactive.addEventListener("click", () => this.toggleSkipInactive());
 
     this.dom.btnPrevBatch.addEventListener("click", () => this.stepStructural(-1));
     this.dom.btnNextBatch.addEventListener("click", () => this.stepStructural(1));
     this.dom.btnBookmarkJump.addEventListener("click", () => this.jumpNextBookmark());
+
+    window.addEventListener("keydown", (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+      const target = e.target;
+      if (target instanceof Element) {
+        const tag = target.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) {
+          return;
+        }
+      }
+      if (!this.engine || this.engine.events.length === 0) return;
+
+      if (e.code === "Space" || e.key === " ") {
+        e.preventDefault();
+        if (!e.repeat) this.togglePlayback();
+        return;
+      }
+
+      switch (e.key) {
+        case "ArrowLeft":
+          e.preventDefault();
+          this.stepStructural(-1);
+          break;
+        case "ArrowRight":
+          e.preventDefault();
+          this.stepStructural(1);
+          break;
+        case "Home":
+          e.preventDefault();
+          this.stopPlayback();
+          this.seekToIndex(0);
+          break;
+        case "End":
+          e.preventDefault();
+          this.stopPlayback();
+          this.seekToIndex(this.engine.events.length - 1);
+          break;
+        case "1":
+          e.preventDefault();
+          this.setSpeed(0.5);
+          break;
+        case "2":
+          e.preventDefault();
+          this.setSpeed(1);
+          break;
+        case "3":
+          e.preventDefault();
+          this.setSpeed(2);
+          break;
+        case "s":
+        case "S":
+          e.preventDefault();
+          if (!e.repeat) this.toggleSkipInactive();
+          break;
+        case "b":
+        case "B":
+          e.preventDefault();
+          if (!e.repeat) this.jumpNextBookmark();
+          break;
+        default:
+          break;
+      }
+    });
 
     // Timeline scrubbing
     let scrubbing = false;
@@ -4828,6 +4885,30 @@ class ReplayApp {
   setZoom(val) {
     this.zoom = Math.max(0.35, Math.min(1.8, Math.round(val * 100) / 100));
     this._renderCanvas();
+  }
+
+  setSpeed(val) {
+    const speedBtns = [
+      [0.5, this.dom.btnSpeed05],
+      [1, this.dom.btnSpeed1],
+      [2, this.dom.btnSpeed2],
+    ];
+    const match = speedBtns.find(([v]) => v === val);
+    if (!match) return;
+    this.speed = val;
+    for (const [, btn] of speedBtns) {
+      btn.classList.toggle("btn-active", btn === match[1]);
+    }
+  }
+
+  toggleSkipInactive() {
+    this.skipInactive = !this.skipInactive;
+    this.dom.btnSkipInactive.classList.toggle("btn-active", this.skipInactive);
+  }
+
+  togglePlayback() {
+    if (this.playing) this.stopPlayback();
+    else this.startPlayback();
   }
 
   setInspectorTab(tab) {
@@ -5699,6 +5780,9 @@ class ReplayApp {
     if (!this.engine || this.engine.events.length === 0) {
       this.dom.timeReadout.textContent = "0.00 s / 0.00 s";
       this.dom.timeSub.textContent = "seq #0";
+      this.dom.tracksWrap.setAttribute("aria-valuemin", "0");
+      this.dom.tracksWrap.setAttribute("aria-valuemax", "0");
+      this.dom.tracksWrap.setAttribute("aria-valuenow", "0");
       return;
     }
     const ev = this.engine.events[this.currentIdx];
@@ -5712,6 +5796,9 @@ class ReplayApp {
       this.dom.timeReadout.textContent = `${formatSec(tUs, this.engine.startUs)} / ${formatSec(this.engine.endUs, this.engine.startUs)}`;
     }
     this.dom.timeSub.textContent = `seq #${ev?.seq ?? 0} · s${this.activeSurfaceId} · ${ev?.kind || ""}`;
+    this.dom.tracksWrap.setAttribute("aria-valuemin", "0");
+    this.dom.tracksWrap.setAttribute("aria-valuemax", String(Math.max(0, this.engine.events.length - 1)));
+    this.dom.tracksWrap.setAttribute("aria-valuenow", String(this.currentIdx));
   }
 }
 

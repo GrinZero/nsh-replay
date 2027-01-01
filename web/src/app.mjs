@@ -33,6 +33,152 @@ function clear(node) {
   while (node.firstChild) node.removeChild(node.firstChild);
 }
 
+const ROVING_CONFIGS = new WeakMap();
+
+function syncRovingTabindexItems(container, itemSelector, activeEl) {
+  const items = Array.from(container.querySelectorAll(itemSelector));
+  if (items.length === 0) return;
+  const target = activeEl && items.includes(activeEl) ? activeEl : items[0];
+  for (const item of items) {
+    item.tabIndex = item === target ? 0 : -1;
+  }
+}
+
+function setupRovingTabindex(container, itemSelector, { orientation = "vertical", activeSelector = null } = {}) {
+  if (!container) return;
+  container.dataset.rovingGroup = "true";
+  const initialActive = activeSelector ? container.querySelector(activeSelector) : null;
+  syncRovingTabindexItems(container, itemSelector, initialActive);
+
+  const alreadyBound = ROVING_CONFIGS.has(container);
+  ROVING_CONFIGS.set(container, { itemSelector, orientation });
+  if (alreadyBound) return;
+
+  container.addEventListener("focusin", (e) => {
+    const cfg = ROVING_CONFIGS.get(container);
+    if (!cfg) return;
+    const item = e.target?.closest?.(cfg.itemSelector);
+    if (item && container.contains(item)) {
+      syncRovingTabindexItems(container, cfg.itemSelector, item);
+    }
+  });
+
+  container.addEventListener("keydown", (e) => {
+    const cfg = ROVING_CONFIGS.get(container);
+    if (!cfg) return;
+    const current = e.target?.closest?.(cfg.itemSelector);
+    if (!current || !container.contains(current)) return;
+
+    const items = Array.from(container.querySelectorAll(cfg.itemSelector));
+    if (items.length === 0) return;
+    const idx = items.indexOf(current);
+    if (idx < 0) return;
+
+    let nextIdx = null;
+    if (cfg.orientation === "vertical") {
+      if (e.key === "ArrowDown") nextIdx = Math.min(items.length - 1, idx + 1);
+      else if (e.key === "ArrowUp") nextIdx = Math.max(0, idx - 1);
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = items.length - 1;
+    } else {
+      if (e.key === "ArrowRight") nextIdx = Math.min(items.length - 1, idx + 1);
+      else if (e.key === "ArrowLeft") nextIdx = Math.max(0, idx - 1);
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = items.length - 1;
+    }
+
+    if (nextIdx == null) return;
+    e.preventDefault();
+    const nextItem = items[nextIdx];
+    syncRovingTabindexItems(container, cfg.itemSelector, nextItem);
+    nextItem.focus();
+  });
+}
+
+function captureFocusState(containers) {
+  const list = Array.isArray(containers) ? containers.filter(Boolean) : [containers].filter(Boolean);
+  const active = document.activeElement;
+  if (!active || active === document.body || active === document.documentElement) return null;
+  if (!list.some((c) => c === active || c.contains(active))) return null;
+
+  const isInput = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
+  let selectionStart = null;
+  let selectionEnd = null;
+  if (isInput) {
+    try {
+      selectionStart = active.selectionStart;
+      selectionEnd = active.selectionEnd;
+    } catch {
+      selectionStart = null;
+      selectionEnd = null;
+    }
+  }
+  return {
+    focusId: active.dataset?.focusId || null,
+    isContainer: list.includes(active),
+    container: list.includes(active) ? active : null,
+    selectionStart,
+    selectionEnd,
+  };
+}
+
+function restoreFocusState(containers, state) {
+  if (!state) return false;
+  const list = Array.isArray(containers) ? containers.filter(Boolean) : [containers].filter(Boolean);
+
+  if (state.focusId) {
+    let target = null;
+    for (const c of list) {
+      for (const candidate of c.querySelectorAll("[data-focus-id]")) {
+        if (candidate.dataset.focusId === state.focusId) {
+          target = candidate;
+          break;
+        }
+      }
+      if (target) break;
+    }
+    if (!target && state.focusId.startsWith("tree-item-")) {
+      for (const c of list) {
+        target = c.querySelector('[role="treeitem"][tabindex="0"]') || c.querySelector('[role="treeitem"]');
+        if (target) break;
+      }
+    }
+    if (target) {
+      const rovingGroup = target.closest?.('[data-roving-group="true"]');
+      const cfg = rovingGroup ? ROVING_CONFIGS.get(rovingGroup) : null;
+      if (rovingGroup && cfg) {
+        syncRovingTabindexItems(rovingGroup, cfg.itemSelector, target);
+      }
+      target.focus({ preventScroll: true });
+      if (
+        (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) &&
+        state.selectionStart != null
+      ) {
+        try {
+          target.setSelectionRange(state.selectionStart, state.selectionEnd ?? state.selectionStart);
+        } catch {
+          // Ignore inputs that do not support selection ranges
+        }
+      }
+      return true;
+    }
+  }
+
+  if (state.isContainer && state.container && document.contains(state.container)) {
+    state.container.focus({ preventScroll: true });
+    return true;
+  }
+  return false;
+}
+
+function buildNodeAriaLabel(node, prefix = "节点", visibleText = "") {
+  const parts = [`${prefix} #${node.id}`, node.kind || "node"];
+  if (node.testIdCode) parts.push(node.testIdCode);
+  const cleanText = String(visibleText || "").replace(/\s+/g, " ").trim();
+  if (cleanText) parts.push(cleanText);
+  return parts.join(" · ");
+}
+
 function formatBytes(n) {
   if (n == null || !Number.isFinite(n)) return "";
   if (n < 1024) return `${n} B`;
@@ -160,6 +306,7 @@ class ReplayApp {
       trackInteraction: document.getElementById("track-interaction"),
       trackCommit: document.getElementById("track-commit"),
       trackMark: document.getElementById("track-mark"),
+      timelineScrubber: document.getElementById("timeline-scrubber"),
       tracksWrap: document.getElementById("tracks-wrap"),
       playheadLine: document.getElementById("playhead-line"),
       toast: document.getElementById("toast-msg"),
@@ -321,7 +468,18 @@ class ReplayApp {
     this.dom.btnNextBatch.addEventListener("click", () => this.stepStructural(1));
     this.dom.btnBookmarkJump.addEventListener("click", () => this.jumpNextBookmark());
 
-    // Timeline scrubbing
+    // Timeline scrubbing (native range slider + pointer drag)
+    if (this.dom.timelineScrubber) {
+      this.dom.timelineScrubber.addEventListener("input", () => {
+        if (!this.engine || this.engine.events.length === 0) return;
+        this.stopPlayback();
+        const idx = Number.parseInt(this.dom.timelineScrubber.value, 10);
+        if (Number.isFinite(idx)) {
+          this.seekToIndex(idx);
+        }
+      });
+    }
+
     let scrubbing = false;
     const scrubAt = (clientX) => {
       if (!this.engine) return;
@@ -334,6 +492,7 @@ class ReplayApp {
     };
     this.dom.tracksWrap.addEventListener("pointerdown", (e) => {
       if (!this.engine) return;
+      if (e.target === this.dom.timelineScrubber || e.target?.closest?.(".track-tick")) return;
       this.stopPlayback();
       scrubbing = true;
       scrubAt(e.clientX);
@@ -437,9 +596,12 @@ class ReplayApp {
   }
 
   selectNode(nodeId) {
+    const focusContainers = [this.dom.deviceWrap, this.dom.inspectorScroll];
+    const focusState = captureFocusState(focusContainers);
     this.selectedNodeId = nodeId;
     this._renderCanvas();
     this._renderInspector();
+    restoreFocusState(focusContainers, focusState);
   }
 
   seekToIndex(idx) {
@@ -797,6 +959,7 @@ class ReplayApp {
   }
 
   _renderCanvas() {
+    const focusState = captureFocusState(this.dom.deviceWrap);
     clear(this.dom.deviceWrap);
     this.dom.offscreenCallout.style.display = "none";
 
@@ -869,8 +1032,11 @@ class ReplayApp {
 
       if (!item.clippedRect) continue;
 
-      const box = el("div", "node-box");
+      const box = el("button", "node-box");
+      box.type = "button";
       box.dataset.nodeId = String(n.id);
+      box.dataset.focusId = `canvas-node-${n.id}`;
+      box.setAttribute("aria-pressed", String(this.selectedNodeId === n.id));
       box.style.left = `${item.rect[0]}px`;
       box.style.top = `${item.rect[1]}px`;
       box.style.width = `${item.rect[2]}px`;
@@ -899,7 +1065,7 @@ class ReplayApp {
           if (n.kind === "overlay") {
             box.appendChild(el("span", "overlay-callout-tag", `overlay #${n.id}`));
           } else {
-            box.appendChild(el("div", "node-text-inner", `${n.kind} #${n.id}`));
+            box.appendChild(el("span", "node-text-inner", `${n.kind} #${n.id}`));
           }
         }
       }
@@ -914,7 +1080,7 @@ class ReplayApp {
       }
 
       if (n.privacy === "mask_subtree" && n.kind !== "input") {
-        const ph = el("div", "node-placeholder-badge");
+        const ph = el("span", "node-placeholder-badge");
         ph.appendChild(el("strong", "", n.text || "[MaskSubtree]"));
         ph.appendChild(el("span", "", "MaskSubtree · 内部节点与精细轨迹已剥离"));
         box.appendChild(ph);
@@ -922,7 +1088,7 @@ class ReplayApp {
         const st = n.inputState;
         const isSensitive =
           !st || st.redacted || st.secure || st.imeComposing || n.roleCode === "password_input" || n.testIdCode?.includes("password");
-        const inp = el("div", isSensitive ? "node-input-redacted" : "node-input-pill");
+        const inp = el("span", isSensitive ? "node-input-redacted" : "node-input-pill");
         if (isSensitive) {
           inp.appendChild(
             el(
@@ -941,7 +1107,7 @@ class ReplayApp {
         }
         box.appendChild(inp);
       } else if (n.text != null) {
-        const txt = el("div", `node-text-inner${n.textMasked ? " is-masked" : ""}`, n.text);
+        const txt = el("span", `node-text-inner${n.textMasked ? " is-masked" : ""}`, n.text);
         if (n.textStyle) {
           if (n.textStyle.fontSize) txt.style.fontSize = `${n.textStyle.fontSize}px`;
           if (n.textStyle.fontWeight && !n.textMasked) txt.style.fontWeight = String(n.textStyle.fontWeight);
@@ -949,6 +1115,8 @@ class ReplayApp {
         }
         box.appendChild(txt);
       }
+
+      box.setAttribute("aria-label", buildNodeAriaLabel(n, "节点", box.textContent));
 
       box.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -974,13 +1142,18 @@ class ReplayApp {
     // Offscreen / keyboard-occluded ghost outlines
     if (this.showOffscreenGhosts) {
       for (const item of offscreenNodes) {
-        const g = el("div", "ghost-offscreen-box");
+        const g = el("button", "ghost-offscreen-box");
+        g.type = "button";
         g.dataset.nodeId = String(item.id);
+        g.dataset.focusId = `canvas-ghost-${item.id}`;
+        g.setAttribute("aria-pressed", String(this.selectedNodeId === item.id));
         g.style.left = `${item.rect[0]}px`;
         g.style.top = `${item.rect[1]}px`;
         g.style.width = `${item.rect[2]}px`;
         g.style.height = `${item.rect[3]}px`;
-        g.appendChild(el("span", "ghost-label", `视口/键盘外 #${item.id}`));
+        const ghostLabel = el("span", "ghost-label", `视口/键盘外 #${item.id}`);
+        g.appendChild(ghostLabel);
+        g.setAttribute("aria-label", buildNodeAriaLabel(item.node, "视口外节点", ghostLabel.textContent));
         g.addEventListener("click", (e) => {
           e.stopPropagation();
           this.selectNode(item.id);
@@ -1049,9 +1222,12 @@ class ReplayApp {
       });
       this.dom.offscreenCallout.appendChild(jumpBtn);
     }
+
+    restoreFocusState(this.dom.deviceWrap, focusState);
   }
 
   _renderInspector() {
+    const focusState = captureFocusState(this.dom.inspectorScroll);
     clear(this.dom.inspectorScroll);
     if (!this.engine) return;
 
@@ -1061,6 +1237,7 @@ class ReplayApp {
 
     if (this.activeInspectorTab === "tree") {
       this._renderTreeTab(snap, layout);
+      restoreFocusState(this.dom.inspectorScroll, focusState);
       return;
     }
 
@@ -1180,6 +1357,8 @@ class ReplayApp {
       }
       this.dom.inspectorScroll.appendChild(reqCard);
     }
+
+    restoreFocusState(this.dom.inspectorScroll, focusState);
   }
 
   _renderTreeTab(snap, layout) {
@@ -1187,6 +1366,8 @@ class ReplayApp {
     const search = el("input", "tree-search");
     search.type = "search";
     search.placeholder = "搜索 #id / testID / 类型...";
+    search.setAttribute("aria-label", "搜索节点");
+    search.dataset.focusId = "tree-search";
     search.value = this.treeQuery;
     search.addEventListener("input", () => {
       this.treeQuery = search.value;
@@ -1210,6 +1391,8 @@ class ReplayApp {
       const p = el("button", `filter-pill${this.treeFilter === key ? " is-active" : ""}`, label);
       p.type = "button";
       p.dataset.treeFilter = key;
+      p.dataset.focusId = `tree-filter-${key}`;
+      p.setAttribute("aria-pressed", String(this.treeFilter === key));
       p.addEventListener("click", () => {
         this.treeFilter = key;
         this._renderInspector();
@@ -1221,9 +1404,20 @@ class ReplayApp {
 
     const list = el("div", "tree-outline-list");
     list.id = "tree-outline-list";
+    list.setAttribute("role", "tree");
+    list.setAttribute("aria-label", "节点树");
     for (const row of outline.rows) {
-      const item = el("div", `tree-row${this.selectedNodeId === row.id ? " is-selected" : ""}${row.contextOnly ? " is-context" : ""}`);
+      const isSelected = this.selectedNodeId === row.id;
+      const item = el(
+        "button",
+        `tree-row${isSelected ? " is-selected" : ""}${row.contextOnly ? " is-context" : ""}`
+      );
+      item.type = "button";
+      item.setAttribute("role", "treeitem");
+      item.setAttribute("aria-level", String((row.depth ?? 0) + 1));
+      item.setAttribute("aria-selected", String(isSelected));
       item.dataset.treeNodeId = String(row.id);
+      item.dataset.focusId = `tree-item-${row.id}`;
       item.style.paddingLeft = `${8 + row.depth * 14}px`;
       item.appendChild(el("span", "tree-id", `#${row.id}`));
       item.appendChild(el("span", "tree-kind", row.testIdCode ? `${row.kind} · ${row.testIdCode}` : row.kind));
@@ -1240,6 +1434,10 @@ class ReplayApp {
       });
       list.appendChild(item);
     }
+    setupRovingTabindex(list, ".tree-row", {
+      orientation: "vertical",
+      activeSelector: ".tree-row.is-selected",
+    });
     this.dom.inspectorScroll.appendChild(list);
 
     if (this.selectedNodeId != null) {
@@ -1248,6 +1446,7 @@ class ReplayApp {
       bar.appendChild(el("span", "", `已选节点 #${this.selectedNodeId}`));
       const openBtn = el("button", "btn btn-ghost", "查看属性");
       openBtn.id = "btn-tree-open-detail";
+      openBtn.dataset.focusId = "tree-open-detail";
       openBtn.type = "button";
       openBtn.addEventListener("click", () => this.setInspectorTab("inspector"));
       bar.appendChild(openBtn);
@@ -1256,6 +1455,8 @@ class ReplayApp {
   }
 
   _renderTracks() {
+    const lanes = [this.dom.trackInteraction, this.dom.trackCommit, this.dom.trackMark];
+    const focusState = captureFocusState(lanes);
     clear(this.dom.trackInteraction);
     clear(this.dom.trackCommit);
     clear(this.dom.trackMark);
@@ -1281,21 +1482,42 @@ class ReplayApp {
         lane = this.dom.trackCommit;
         cls += ev.source === "native_probe_l2" ? " tick-applied" : " tick-commit";
       }
-      const tick = el("div", cls);
+      const tick = el("button", cls);
+      tick.type = "button";
+      tick.dataset.eventIndex = String(idx);
+      tick.dataset.focusId = `track-tick-${idx}`;
       tick.style.left = `${pct}%`;
-      tick.title = `#${ev.seq} s${ev.surfaceId} ${ev.kind} (${ev.source})`;
+      const timeLabel = this.engine.isOrdinalOnly
+        ? `步骤 ${idx + 1}`
+        : formatSec(this.engine.eventDisplayUs[idx], start);
+      const label = `事件 #${ev.seq}，${timeLabel}，Surface #${ev.surfaceId}，${ev.kind}${ev.code ? ` (${ev.code})` : ""} (${ev.source})`;
+      tick.title = label;
+      tick.setAttribute("aria-label", label);
       tick.addEventListener("click", (e) => {
         e.stopPropagation();
+        this.stopPlayback();
         this.seekToIndex(idx);
       });
       lane.appendChild(tick);
     });
+
+    for (const lane of lanes) {
+      setupRovingTabindex(lane, ".track-tick", { orientation: "horizontal" });
+    }
+    restoreFocusState(lanes, focusState);
   }
 
   _updatePlayhead() {
     if (!this.engine || this.engine.events.length === 0) {
       this.dom.timeReadout.textContent = "0.00 s / 0.00 s";
       this.dom.timeSub.textContent = "seq #0";
+      if (this.dom.timelineScrubber) {
+        this.dom.timelineScrubber.min = "0";
+        this.dom.timelineScrubber.max = "0";
+        this.dom.timelineScrubber.value = "0";
+        this.dom.timelineScrubber.disabled = true;
+        this.dom.timelineScrubber.setAttribute("aria-valuetext", "无会话事件");
+      }
       return;
     }
     const ev = this.engine.events[this.currentIdx];
@@ -1303,12 +1525,25 @@ class ReplayApp {
     const pct = Math.max(0, Math.min(100, ((tUs - this.engine.startUs) / this.engine.durationUs) * 100));
     this.dom.playheadLine.style.left = `calc(96px + (100% - 108px) * ${(pct / 100).toFixed(4)})`;
 
+    let timeText = "";
     if (this.engine.isOrdinalOnly) {
-      this.dom.timeReadout.textContent = `step ${this.currentIdx + 1} / ${this.engine.events.length}`;
+      timeText = `step ${this.currentIdx + 1} / ${this.engine.events.length}`;
+      this.dom.timeReadout.textContent = timeText;
     } else {
-      this.dom.timeReadout.textContent = `${formatSec(tUs, this.engine.startUs)} / ${formatSec(this.engine.endUs, this.engine.startUs)}`;
+      timeText = `${formatSec(tUs, this.engine.startUs)} / ${formatSec(this.engine.endUs, this.engine.startUs)}`;
+      this.dom.timeReadout.textContent = timeText;
     }
     this.dom.timeSub.textContent = `seq #${ev?.seq ?? 0} · s${this.activeSurfaceId} · ${ev?.kind || ""}`;
+
+    if (this.dom.timelineScrubber) {
+      const maxIdx = Math.max(0, this.engine.events.length - 1);
+      this.dom.timelineScrubber.disabled = false;
+      this.dom.timelineScrubber.min = "0";
+      this.dom.timelineScrubber.max = String(maxIdx);
+      this.dom.timelineScrubber.value = String(this.currentIdx);
+      const valueText = `${timeText}，序号 #${ev?.seq ?? 0}${ev?.kind ? `，${ev.kind}` : ""}`;
+      this.dom.timelineScrubber.setAttribute("aria-valuetext", valueText);
+    }
   }
 }
 

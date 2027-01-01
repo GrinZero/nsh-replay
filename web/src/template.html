@@ -64,7 +64,7 @@
             <span id="tree-count-badge" class="tab-count">0</span>
           </button>
         </div>
-        <div id="inspector-scroll" class="inspector-scroll"></div>
+        <div id="inspector-scroll" class="inspector-scroll" tabindex="0" role="region" aria-label="属性与诊断面板"></div>
       </aside>
     </main>
 
@@ -90,6 +90,20 @@
 
       <div id="tracks-wrap" class="tracks-wrap">
         <div id="playhead-line" class="playhead-line"></div>
+        <div class="timeline-scrubber-row">
+          <span class="track-label" aria-hidden="true">时间轴进度</span>
+          <input
+            id="timeline-scrubber"
+            class="timeline-scrubber"
+            type="range"
+            min="0"
+            max="0"
+            step="1"
+            value="0"
+            aria-label="回放时间轴进度"
+            aria-valuetext="0.00 s / 0.00 s，序号 #0"
+          />
+        </div>
         <div class="track-row">
           <span class="track-label">交互 / 触摸轨</span>
           <div id="track-interaction" class="track-lane"></div>

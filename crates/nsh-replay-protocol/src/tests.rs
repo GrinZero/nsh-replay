@@ -1,14 +1,15 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    BaseEventV3, CoverageReport, DEFAULT_ZSTD_LEVEL, EventPayloadV3, EventSource, EventV3,
-    EvidenceLevel, Fnv1a64Writer, GapCode, ImportLimits, Insets, IntegrityReport, IntegrityStatus,
-    MultiSurfaceMirrorReducer, NodeStyle, OpV3, PROTOCOL_MAJOR, PROTOCOL_MINOR, PROTOCOL_VERSION,
-    PointerEventsMode, PrivacyLevel, PrivacyPolicy, RedactedTextPayload, SpatialPrivacyIndex,
-    SurfaceDescriptor, SurfaceKind, TimeKind, TimeRange, TraceFileV3, TraceImportOptions,
-    ValidationError, ViewKindTag, ViewportState, decode_any_trace_bytes, decode_nshrec_zst,
-    default_mark_dictionary, default_role_dictionary, default_test_id_dictionary,
-    encode_nshrec_zst, format_checksum, import_nsh_test_trace, validate_trace_file,
+    BaseEventV3, BatchPrivacyNode, CoverageReport, DEFAULT_ZSTD_LEVEL, EventPayloadV3,
+    EventSource, EventV3, EvidenceLevel, Fnv1a64Writer, GapCode, ImportLimits, Insets,
+    IntegrityReport, IntegrityStatus, MultiSurfaceMirrorReducer, NodeStyle, OpV3, PROTOCOL_MAJOR,
+    PROTOCOL_MINOR, PROTOCOL_VERSION, PointerEventsMode, PrivacyLevel, PrivacyPolicy,
+    RedactedTextPayload, SpatialPrivacyIndex, SurfaceDescriptor, SurfaceKind, TimeKind, TimeRange,
+    TraceFileV3, TraceImportOptions, ValidationError, ViewKindTag, ViewportState,
+    decode_any_trace_bytes, decode_nshrec_zst, default_mark_dictionary, default_role_dictionary,
+    default_test_id_dictionary, encode_nshrec_zst, format_checksum, import_nsh_test_trace,
+    validate_trace_file,
 };
 
 fn build_v3_file(
@@ -415,4 +416,323 @@ fn insets_effective_bottom_never_double_adds() {
         keyboard: [0.0, 0.0, 0.0, 0.0],
     };
     assert_eq!(no_kb.effective_bottom(), 34.0);
+}
+
+/// Brute-force reference oracle matching the original full-surface ancestor walk.
+fn oracle_effective_privacy(
+    nodes: &BTreeMap<u32, (Option<u32>, PrivacyLevel)>,
+    id: u32,
+) -> PrivacyLevel {
+    let mut effective = PrivacyLevel::SafeStatic;
+    let mut cur = Some(id);
+    let mut visited = BTreeSet::new();
+    while let Some(nid) = cur {
+        if !visited.insert(nid) {
+            break;
+        }
+        if let Some(&(parent, own)) = nodes.get(&nid) {
+            effective = PrivacyLevel::inherit(effective, own);
+            cur = parent;
+        } else {
+            break;
+        }
+    }
+    effective
+}
+
+#[test]
+fn spatial_privacy_index_out_of_order_reparent_upgrade_downgrade_and_remove() {
+    let mut spi = SpatialPrivacyIndex::new();
+
+    // 1. Out-of-order registration: grandchild (3) -> child (2) -> parent (1).
+    assert_eq!(
+        spi.upsert_node(1, 1, 3, Some(2), PrivacyLevel::SafeStatic, [4.0, 4.0, 20.0, 20.0]),
+        PrivacyLevel::SafeStatic
+    );
+    assert_eq!(
+        spi.upsert_node(1, 1, 2, Some(1), PrivacyLevel::SafeStatic, [10.0, 10.0, 60.0, 40.0]),
+        PrivacyLevel::SafeStatic
+    );
+    assert!(!spi.is_masked_subtree_interior(1, 1, 2));
+    assert!(!spi.is_masked_subtree_interior(1, 1, 3));
+
+    // Register parent (1) as MaskSubtree -> propagates to 2 and 3.
+    assert_eq!(
+        spi.upsert_node(1, 1, 1, None, PrivacyLevel::MaskSubtree, [100.0, 100.0, 200.0, 120.0]),
+        PrivacyLevel::MaskSubtree
+    );
+    assert_eq!(spi.effective_privacy(1, 1, 2), PrivacyLevel::MaskSubtree);
+    assert_eq!(spi.effective_privacy(1, 1, 3), PrivacyLevel::MaskSubtree);
+    assert!(!spi.is_masked_subtree_interior(1, 1, 1));
+    assert!(spi.is_masked_subtree_interior(1, 1, 2));
+    assert!(spi.is_masked_subtree_interior(1, 1, 3));
+    assert_eq!(
+        spi.find_mask_subtree_hit(1, 1, 115.0, 115.0, Some(3)),
+        Some((1, [100.0, 100.0, 200.0, 120.0]))
+    );
+
+    // 2. Reparent subtree (2 -> 3) to a SafeStatic root (10) -> downgrades 2 and 3.
+    spi.upsert_node(1, 1, 10, None, PrivacyLevel::SafeStatic, [0.0, 0.0, 400.0, 400.0]);
+    assert_eq!(
+        spi.upsert_node(1, 1, 2, Some(10), PrivacyLevel::SafeStatic, [10.0, 10.0, 60.0, 40.0]),
+        PrivacyLevel::SafeStatic
+    );
+    assert_eq!(spi.effective_privacy(1, 1, 2), PrivacyLevel::SafeStatic);
+    assert_eq!(spi.effective_privacy(1, 1, 3), PrivacyLevel::SafeStatic);
+    assert!(!spi.is_masked_subtree_interior(1, 1, 2));
+    assert!(!spi.is_masked_subtree_interior(1, 1, 3));
+
+    // 3. Upgrade existing container (10) to MaskSubtree -> propagates to 2 and 3.
+    assert_eq!(
+        spi.upsert_node(1, 1, 10, None, PrivacyLevel::MaskSubtree, [0.0, 0.0, 400.0, 400.0]),
+        PrivacyLevel::MaskSubtree
+    );
+    assert_eq!(spi.effective_privacy(1, 1, 2), PrivacyLevel::MaskSubtree);
+    assert_eq!(spi.effective_privacy(1, 1, 3), PrivacyLevel::MaskSubtree);
+
+    // Add shielded inner MaskSubtree branch: 10 -> 20 (MaskSubtree) -> 21 (SafeStatic).
+    spi.upsert_node(1, 1, 20, Some(10), PrivacyLevel::MaskSubtree, [10.0, 10.0, 50.0, 50.0]);
+    spi.upsert_node(1, 1, 21, Some(20), PrivacyLevel::SafeStatic, [2.0, 2.0, 10.0, 10.0]);
+
+    // 4. Downgrade root (10) to MaskText -> 2 & 3 downgrade to MaskText, while 20 & 21 stay MaskSubtree!
+    assert_eq!(
+        spi.upsert_node(1, 1, 10, None, PrivacyLevel::MaskText, [0.0, 0.0, 400.0, 400.0]),
+        PrivacyLevel::MaskText
+    );
+    assert_eq!(spi.effective_privacy(1, 1, 2), PrivacyLevel::MaskText);
+    assert_eq!(spi.effective_privacy(1, 1, 3), PrivacyLevel::MaskText);
+    assert_eq!(spi.effective_privacy(1, 1, 20), PrivacyLevel::MaskSubtree);
+    assert_eq!(spi.effective_privacy(1, 1, 21), PrivacyLevel::MaskSubtree);
+    assert!(!spi.is_masked_subtree_interior(1, 1, 20));
+    assert!(spi.is_masked_subtree_interior(1, 1, 21));
+
+    // 5. Remove MaskSubtree parent (20) -> orphaned child (21) immediately downgrades to SafeStatic.
+    spi.remove_node(1, 1, 20);
+    assert_eq!(spi.effective_privacy(1, 1, 21), PrivacyLevel::SafeStatic);
+    assert!(!spi.is_masked_subtree_interior(1, 1, 21));
+
+    // Re-inserting parent (20) as MaskSubtree re-propagates to orphaned child (21).
+    spi.upsert_node(1, 1, 20, Some(10), PrivacyLevel::MaskSubtree, [10.0, 10.0, 50.0, 50.0]);
+    assert_eq!(spi.effective_privacy(1, 1, 21), PrivacyLevel::MaskSubtree);
+    assert!(spi.is_masked_subtree_interior(1, 1, 21));
+
+    // 6. Clear operations reset surface/epoch state cleanly.
+    spi.upsert_node(2, 1, 99, None, PrivacyLevel::MaskSubtree, [0.0, 0.0, 50.0, 50.0]);
+    spi.clear_surface_epoch(1, 1);
+    assert_eq!(spi.effective_privacy(1, 1, 20), PrivacyLevel::MaskText); // missing -> default
+    assert_eq!(spi.effective_privacy(2, 1, 99), PrivacyLevel::MaskSubtree);
+    spi.clear_surface(2);
+    assert_eq!(spi.effective_privacy(2, 1, 99), PrivacyLevel::MaskText);
+}
+
+#[test]
+fn spatial_privacy_index_cycle_safety_and_oracle_parity() {
+    let mut spi = SpatialPrivacyIndex::new();
+
+    // Self-loop upgrade & downgrade: 1 -> 1.
+    assert_eq!(
+        spi.upsert_node(1, 1, 1, Some(1), PrivacyLevel::MaskSubtree, [0.0, 0.0, 10.0, 10.0]),
+        PrivacyLevel::MaskSubtree
+    );
+    assert_eq!(
+        spi.upsert_node(1, 1, 1, Some(1), PrivacyLevel::SafeStatic, [0.0, 0.0, 10.0, 10.0]),
+        PrivacyLevel::SafeStatic
+    );
+    spi.remove_node(1, 1, 1);
+
+    // 3-cycle with hanging tail: 4 -> 1 -> 2 -> 3 -> 1.
+    spi.upsert_node(1, 1, 1, Some(2), PrivacyLevel::SafeStatic, [0.0; 4]);
+    spi.upsert_node(1, 1, 2, Some(3), PrivacyLevel::MaskText, [0.0; 4]);
+    spi.upsert_node(1, 1, 3, Some(1), PrivacyLevel::SafeStatic, [0.0; 4]);
+    spi.upsert_node(1, 1, 4, Some(1), PrivacyLevel::SafeStatic, [0.0; 4]);
+    for nid in [1, 2, 3, 4] {
+        assert_eq!(spi.effective_privacy(1, 1, nid), PrivacyLevel::MaskText);
+    }
+
+    // Upgrade node 3 in cycle to MaskSubtree -> all 4 nodes become MaskSubtree.
+    spi.upsert_node(1, 1, 3, Some(1), PrivacyLevel::MaskSubtree, [0.0; 4]);
+    for nid in [1, 2, 3, 4] {
+        assert_eq!(spi.effective_privacy(1, 1, nid), PrivacyLevel::MaskSubtree);
+    }
+
+    // Downgrade node 3 back to SafeStatic -> all 4 nodes drop back to MaskText (from node 2).
+    spi.upsert_node(1, 1, 3, Some(1), PrivacyLevel::SafeStatic, [0.0; 4]);
+    for nid in [1, 2, 3, 4] {
+        assert_eq!(spi.effective_privacy(1, 1, nid), PrivacyLevel::MaskText);
+    }
+
+    // Batch reindex on the exact same cyclic graph must produce identical results.
+    spi.reindex_surface_epoch(
+        1,
+        2,
+        [
+            BatchPrivacyNode {
+                node_id: 1,
+                parent: Some(2),
+                own_privacy: PrivacyLevel::SafeStatic,
+                frame: [0.0; 4],
+                scroll_offset: [0.0; 2],
+            },
+            BatchPrivacyNode {
+                node_id: 2,
+                parent: Some(3),
+                own_privacy: PrivacyLevel::MaskText,
+                frame: [0.0; 4],
+                scroll_offset: [0.0; 2],
+            },
+            BatchPrivacyNode {
+                node_id: 3,
+                parent: Some(1),
+                own_privacy: PrivacyLevel::SafeStatic,
+                frame: [0.0; 4],
+                scroll_offset: [0.0; 2],
+            },
+            BatchPrivacyNode {
+                node_id: 4,
+                parent: Some(1),
+                own_privacy: PrivacyLevel::SafeStatic,
+                frame: [0.0; 4],
+                scroll_offset: [0.0; 2],
+            },
+        ],
+    );
+    for nid in [1, 2, 3, 4] {
+        assert_eq!(spi.effective_privacy(1, 2, nid), PrivacyLevel::MaskText);
+    }
+
+    // Deterministic pseudo-random differential test against reference oracle (trees + cycles).
+    let mut rng_state: u64 = 0x5EED_CAFE_BABE_1234;
+    let mut next_u32 = || -> u32 {
+        rng_state = rng_state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (rng_state >> 32) as u32
+    };
+
+    let mut spi_diff = SpatialPrivacyIndex::new();
+    let mut oracle: BTreeMap<u32, (Option<u32>, PrivacyLevel)> = BTreeMap::new();
+    let levels = [
+        PrivacyLevel::SafeStatic,
+        PrivacyLevel::MaskText,
+        PrivacyLevel::MaskSubtree,
+    ];
+
+    for step in 0..500u32 {
+        let op = next_u32() % 10;
+        let nid = (next_u32() % 16) + 1;
+        if op < 7 {
+            let parent = if next_u32() % 5 == 0 {
+                None
+            } else {
+                Some((next_u32() % 16) + 1)
+            };
+            let own = levels[(next_u32() % 3) as usize];
+            spi_diff.upsert_node(1, 1, nid, parent, own, [0.0, 0.0, 10.0, 10.0]);
+            oracle.insert(nid, (parent, own));
+        } else if op < 9 {
+            spi_diff.remove_node(1, 1, nid);
+            oracle.remove(&nid);
+        } else {
+            spi_diff.reindex_surface_epoch(
+                1,
+                1,
+                oracle.iter().map(|(&id, &(parent, own_privacy))| BatchPrivacyNode {
+                    node_id: id,
+                    parent,
+                    own_privacy,
+                    frame: [0.0, 0.0, 10.0, 10.0],
+                    scroll_offset: [0.0, 0.0],
+                }),
+            );
+        }
+
+        for &id in oracle.keys() {
+            let expected = oracle_effective_privacy(&oracle, id);
+            let actual = spi_diff.effective_privacy(1, 1, id);
+            assert_eq!(
+                actual, expected,
+                "oracle mismatch at step {step} for node {id}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn spatial_privacy_index_linear_work_budget_regression_2000_nodes() {
+    const NODE_COUNT: u32 = 2_000;
+    const DEPTH: u32 = 32;
+
+    let mut spi = SpatialPrivacyIndex::new();
+    spi.reset_propagation_steps();
+
+    // Top-down mount of 2,000 nodes (depth 32) must perform strictly linear (zero propagation) work.
+    // Restoring full-surface propagation would perform ~2,001,000 node visits and immediately fail.
+    for i in 0..NODE_COUNT {
+        let parent = if i == 0 {
+            None
+        } else if (i - 1) % DEPTH == 0 {
+            Some(0)
+        } else {
+            Some(i - 1)
+        };
+        let own = if i == 257 {
+            PrivacyLevel::MaskSubtree
+        } else {
+            PrivacyLevel::SafeStatic
+        };
+        spi.upsert_node(1, 1, i, parent, own, [0.0, i as f32, 100.0, 20.0]);
+    }
+
+    let mount_steps = spi.propagation_steps();
+    assert!(
+        mount_steps <= NODE_COUNT as usize,
+        "top-down mount of {NODE_COUNT} nodes exceeded linear work budget: {mount_steps} steps"
+    );
+    assert_eq!(
+        mount_steps, 0,
+        "top-down mount should perform zero descendant propagation steps, got {mount_steps}"
+    );
+    // Spot-check inherited MaskSubtree inside the depth-32 branch starting at node 257 (257 -> 258 -> ... -> 288).
+    assert_eq!(spi.effective_privacy(1, 1, 257), PrivacyLevel::MaskSubtree);
+    assert_eq!(spi.effective_privacy(1, 1, 258), PrivacyLevel::MaskSubtree);
+    assert_eq!(spi.effective_privacy(1, 1, 288), PrivacyLevel::MaskSubtree);
+    assert!(spi.is_masked_subtree_interior(1, 1, 258));
+    assert_eq!(spi.effective_privacy(1, 1, 1), PrivacyLevel::SafeStatic);
+
+    // Batch reindex of the same 2,000 nodes (in reverse / out-of-order sequence) must visit each node once.
+    spi.reset_propagation_steps();
+    spi.reindex_surface_epoch(
+        1,
+        2,
+        (0..NODE_COUNT).rev().map(|i| {
+            let parent = if i == 0 {
+                None
+            } else if (i - 1) % DEPTH == 0 {
+                Some(0)
+            } else {
+                Some(i - 1)
+            };
+            let own = if i == 257 {
+                PrivacyLevel::MaskSubtree
+            } else {
+                PrivacyLevel::SafeStatic
+            };
+            BatchPrivacyNode {
+                node_id: i,
+                parent,
+                own_privacy: own,
+                frame: [0.0, i as f32, 100.0, 20.0],
+                scroll_offset: [0.0, 0.0],
+            }
+        }),
+    );
+
+    let reindex_steps = spi.propagation_steps();
+    assert_eq!(
+        reindex_steps, NODE_COUNT as usize,
+        "batch reindex of {NODE_COUNT} acyclic nodes must visit each node exactly once, got {reindex_steps}"
+    );
+    assert_eq!(spi.effective_privacy(1, 2, 257), PrivacyLevel::MaskSubtree);
+    assert_eq!(spi.effective_privacy(1, 2, 258), PrivacyLevel::MaskSubtree);
+    assert_eq!(spi.effective_privacy(1, 2, 288), PrivacyLevel::MaskSubtree);
+    assert!(spi.is_masked_subtree_interior(1, 2, 258));
+    assert_eq!(spi.effective_privacy(1, 2, 1), PrivacyLevel::SafeStatic);
 }

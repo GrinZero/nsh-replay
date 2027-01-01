@@ -7,14 +7,17 @@ import { fileURLToPath } from "node:url";
 
 import {
   DEFAULT_IMPORT_LIMITS,
+  EVENT_CATEGORIES,
   ReplayEngine,
   buildDiagnosticSummary,
   buildStandaloneReplayHtml,
   buildTreeOutline,
+  classifyEventCategory,
   computeInteractionOverlay,
   computeLayout,
   diagnoseClickSwallow,
   effectiveBottomInset,
+  filterEventIndex,
   importNshTestTraceText,
   validateTrace,
 } from "../src/engine.mjs";
@@ -248,4 +251,111 @@ test("V3-08: Tree outline, trails, diagnostic summary, and standalone HTML expor
   });
   assert.ok(html.includes("default-src 'none'"));
   assert.ok(!html.includes("CANARY_SUPER_LOOI_PRIVATE_KEY_90210"));
+});
+
+test("V3-09: Precomputed searchable eventIndex supports multi-select category, source, surface, and keyword filters", () => {
+  const { trace, byteLength } = loadDemoTrace();
+  const engine = new ReplayEngine(trace, byteLength);
+
+  assert.equal(engine.eventIndex.length, engine.events.length);
+  assert.deepEqual(EVENT_CATEGORIES, ["interaction", "structural", "probe", "mark", "gap"]);
+
+  // Sum of category counts equals total events
+  const catSum = Object.values(engine.eventCategoryCounts).reduce((a, b) => a + b, 0);
+  assert.equal(catSum, engine.events.length);
+  assert.ok(engine.eventCategoryCounts.interaction > 0);
+  assert.ok(engine.eventCategoryCounts.structural > 0);
+  assert.ok(engine.eventCategoryCounts.probe > 0);
+  assert.ok(engine.eventCategoryCounts.mark > 0);
+  assert.ok(engine.eventCategoryCounts.gap > 0);
+
+  // Category multi-select filter
+  const markAndGap = filterEventIndex(engine.eventIndex, {
+    categories: new Set(["mark", "gap"]),
+  });
+  assert.equal(markAndGap.length, engine.eventCategoryCounts.mark + engine.eventCategoryCounts.gap);
+  assert.ok(markAndGap.every((e) => e.category === "mark" || e.category === "gap"));
+
+  // Source filter
+  const probeOnly = filterEventIndex(engine.eventIndex, {
+    sources: new Set(["native_probe_l2"]),
+  });
+  assert.equal(probeOnly.length, engine.eventSourceCounts.get("native_probe_l2"));
+  assert.ok(probeOnly.every((e) => e.source === "native_probe_l2"));
+
+  // Surface filter
+  const surface2 = filterEventIndex(engine.eventIndex, {
+    surfaces: new Set([2]),
+  });
+  assert.ok(surface2.length > 0);
+  assert.ok(surface2.every((e) => e.surfaceId === 2));
+
+  // Keyword matching across seq, kind, source, code, namespace, request, nodeId, testIdCode, reason
+  assert.ok(filterEventIndex(engine.eventIndex, { query: "bookmark" }).some((e) => e.code === "bookmark"));
+  assert.ok(filterEventIndex(engine.eventIndex, { query: "send-btn" }).some((e) => e.testIdCode === "send-btn"));
+  assert.ok(filterEventIndex(engine.eventIndex, { query: "transparent-overlay" }).some((e) => e.kind === "touch"));
+  assert.ok(filterEventIndex(engine.eventIndex, { query: "native_probe_l2" }).length > 0);
+  const gapEv = engine.eventIndex.find((e) => e.category === "gap");
+  assert.ok(gapEv && gapEv.reason);
+  assert.ok(filterEventIndex(engine.eventIndex, { query: gapEv.reason }).some((e) => e.idx === gapEv.idx));
+  const markEv = engine.eventIndex.find((e) => e.request != null);
+  assert.ok(markEv);
+  assert.ok(filterEventIndex(engine.eventIndex, { query: `${markEv.namespace} ${markEv.code}` }).some((e) => e.idx === markEv.idx));
+  assert.ok(filterEventIndex(engine.eventIndex, { query: `#${markEv.seq}` }).some((e) => e.idx === markEv.idx));
+  assert.equal(classifyEventCategory({ kind: "native_snapshot", source: "native_probe_l2" }), "probe");
+});
+
+test("V3-10: 9,029-event benchmark session builds eventIndex and filters without frame drops", () => {
+  const { trace } = loadDemoTrace();
+  const baseEvents = trace.events.filter((e) => e.kind !== "gap");
+  const synthetic = structuredClone(trace);
+  const total = 9029;
+  const events = [];
+  for (let i = 0; i < total; i += 1) {
+    const srcEv = baseEvents[i % baseEvents.length];
+    const cloned = structuredClone(srcEv);
+    cloned.seq = i + 1;
+    cloned.tUs = i * 33_200;
+    if (cloned.kind === "keyframe" && i > 0) {
+      // Keep non-keyframe lightweight variety after initial keyframes
+      events.push({
+        seq: i + 1,
+        surfaceId: i % 5 === 0 ? 2 : 1,
+        epoch: 1,
+        windowInstance: 1,
+        spaceId: 1,
+        source: "tsx_l1",
+        evidence: "observed",
+        timeKind: "monotonic",
+        tUs: i * 33_200,
+        kind: "scroll",
+        node_id: 20,
+        offset: [0, (i % 500) * 2],
+        final: i % 10 === 0,
+      });
+    } else {
+      events.push(cloned);
+    }
+  }
+  synthetic.events = events;
+  synthetic.integrity.eventCount = events.length;
+  synthetic.integrity.segmentChecksums = [];
+
+  const t0 = performance.now();
+  const engine = new ReplayEngine(synthetic);
+  const buildMs = performance.now() - t0;
+
+  assert.equal(engine.eventIndex.length, total);
+
+  const f0 = performance.now();
+  const matched = filterEventIndex(engine.eventIndex, {
+    query: "bookmark",
+    categories: new Set(["mark"]),
+    surfaces: new Set([1]),
+  });
+  const filterMs = performance.now() - f0;
+
+  assert.ok(matched.length > 0);
+  console.log(`[V3 Events 9,029 Benchmark] build=${buildMs.toFixed(2)}ms filter=${filterMs.toFixed(2)}ms matched=${matched.length}`);
+  assert.ok(filterMs < 50, `Expected 9,029-event filter < 50ms, got ${filterMs.toFixed(2)}ms`);
 });

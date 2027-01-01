@@ -22,14 +22,27 @@ web/
   build.mjs              # Single-file bundler producing `nsh-replay.html`
 ```
 
+## Local Git Hooks
+
+Enable the tracked pre-commit hook once per clone to catch Rust formatting drift and personal absolute paths before committing:
+
+```sh
+git config core.hooksPath .githooks
+```
+
 ## Verification Checklist Before Pushing
 
 ```sh
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 node --test packages/nsh-replay/tests/*.test.mjs
 node --test web/tests/engine.test.mjs
 node web/build.mjs && git diff --exit-code nsh-replay.html
+if git grep -nE '(/[U]sers/|/home/[a-zA-Z0-9._-]+/)' -- ':!.github/workflows/ci.yml' ':!.githooks/pre-commit'; then
+  echo "ERROR: Personal absolute path detected in tracked files."
+  exit 1
+fi
 ```
 
 To run the headless Chromium visual smoke test (generates updated screenshots under `artifacts/`):

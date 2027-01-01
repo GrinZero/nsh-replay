@@ -248,7 +248,12 @@ fn run_v3_multi_surface_scenario(include_click_swallow_and_gap: bool) -> TraceFi
     ));
 
     // Scroll List #30
-    bind_s1(30, "scroll_list", Some("chat-scroll"), PrivacyLevel::MaskText);
+    bind_s1(
+        30,
+        "scroll_list",
+        Some("chat-scroll"),
+        PrivacyLevel::MaskText,
+    );
     rec.register_node(reg_node(
         1,
         30,
@@ -270,7 +275,12 @@ fn run_v3_multi_surface_scenario(include_click_swallow_and_gap: bool) -> TraceFi
     ));
 
     // Sensitive MaskSubtree Vault Card #40
-    bind_s1(40, "sensitive_vault", Some("vault-card"), PrivacyLevel::MaskSubtree);
+    bind_s1(
+        40,
+        "sensitive_vault",
+        Some("vault-card"),
+        PrivacyLevel::MaskSubtree,
+    );
     rec.register_node(reg_node(
         1,
         40,
@@ -310,7 +320,12 @@ fn run_v3_multi_surface_scenario(include_click_swallow_and_gap: bool) -> TraceFi
     ));
 
     // Secure Password Field #95 (OUTSIDE MaskSubtree — still 100% zero length leakage!)
-    bind_s1(95, "password_input", Some("password-input"), PrivacyLevel::MaskText);
+    bind_s1(
+        95,
+        "password_input",
+        Some("password-input"),
+        PrivacyLevel::MaskText,
+    );
     rec.register_node(reg_node(
         1,
         95,
@@ -563,7 +578,16 @@ fn run_v3_multi_surface_scenario(include_click_swallow_and_gap: bool) -> TraceFi
     // Tap on Surface #2 node #4
     clock.advance_ms(220);
     let (s2_ref, s2_res, _) = bridge.resolve_touch_target(2, 4);
-    rec.record_touch(2, TouchPhase::Start, 1, 78.0, 194.0, Some([62.0, 20.0]), s2_ref, s2_res);
+    rec.record_touch(
+        2,
+        TouchPhase::Start,
+        1,
+        78.0,
+        194.0,
+        Some([62.0, 20.0]),
+        s2_ref,
+        s2_res,
+    );
     rec.record_activation(2, s2_ref.unwrap(), s2_ref, ActivationAction::Press, None);
 
     // -------------------------------------------------------------------------
@@ -668,7 +692,12 @@ fn run_v3_multi_surface_scenario(include_click_swallow_and_gap: bool) -> TraceFi
     // -------------------------------------------------------------------------
     if include_click_swallow_and_gap {
         clock.set_us(4_650_000);
-        bind_s1(88, "overlay", Some("transparent-overlay"), PrivacyLevel::MaskText);
+        bind_s1(
+            88,
+            "overlay",
+            Some("transparent-overlay"),
+            PrivacyLevel::MaskText,
+        );
         rec.register_node(reg_node(
             1,
             88,
@@ -851,12 +880,7 @@ fn build_l3_trace_sample() -> TraceFileV3 {
     trace
 }
 
-fn write_and_verify(
-    trace: &TraceFileV3,
-    json_path: &Path,
-    zst_path: Option<&Path>,
-    label: &str,
-) {
+fn write_and_verify(trace: &TraceFileV3, json_path: &Path, zst_path: Option<&Path>, label: &str) {
     let report = validate_trace_file(trace, ImportLimits::default()).expect("valid v3 trace");
     SessionRecorderV3::export_atomic_json(trace, json_path).expect("export json");
 
@@ -1010,7 +1034,10 @@ fn cmd_validate(input: &Path) {
         "[validate OK] {} | schema=v{} | container={} | surfaces={} events={} gaps={} upgraded_from_v2={}",
         input.display(),
         trace.version,
-        header.map_or("json".to_string(), |h| format!("NSHR v{}.{}", h.major, h.minor)),
+        header.map_or("json".to_string(), |h| format!(
+            "NSHR v{}.{}",
+            h.major, h.minor
+        )),
         report.surface_count,
         report.event_count,
         report.gap_count,
@@ -1036,10 +1063,18 @@ fn main() {
             }
             "--help" | "-h" => {
                 println!("Usage:");
-                println!("  nsh-replay-demo                                     # Generate format_version=3 demo fixtures");
-                println!("  nsh-replay-demo import-trace [--target ios] [--nsh-rev sha] [--input -|file] [--output out.nshrec.zst]");
-                println!("  nsh-replay-demo convert <in> <out>                  # Convert / upgrade v2 or v3 trace");
-                println!("  nsh-replay-demo validate <file>                     # Validate v3 or v2 trace");
+                println!(
+                    "  nsh-replay-demo                                     # Generate format_version=3 demo fixtures"
+                );
+                println!(
+                    "  nsh-replay-demo import-trace [--target ios] [--nsh-rev sha] [--input -|file] [--output out.nshrec.zst]"
+                );
+                println!(
+                    "  nsh-replay-demo convert <in> <out>                  # Convert / upgrade v2 or v3 trace"
+                );
+                println!(
+                    "  nsh-replay-demo validate <file>                     # Validate v3 or v2 trace"
+                );
                 return;
             }
             _ => {}

@@ -175,8 +175,8 @@ pub fn encode_nshrec_zst_with_encoding(
     let mut out = Vec::with_capacity(NSHR_HEADER_LEN + 16 * 1024);
     out.resize(NSHR_HEADER_LEN, 0);
 
-    let encoder = zstd::stream::Encoder::new(out, level)
-        .map_err(|e| ContainerError::Zstd(e.to_string()))?;
+    let encoder =
+        zstd::stream::Encoder::new(out, level).map_err(|e| ContainerError::Zstd(e.to_string()))?;
     let tee = CrcTeeWriter {
         inner: encoder,
         hasher: crc32fast::Hasher::new(),
@@ -308,8 +308,9 @@ pub fn decode_nshrec_zst(
     let trace: TraceFileV3 = match header.encoding {
         ContainerEncoding::Json => serde_json::from_slice(&raw_payload)
             .map_err(|e| ContainerError::Codec(e.to_string()))?,
-        ContainerEncoding::MessagePack => rmp_serde::from_slice(&raw_payload)
-            .map_err(|e| ContainerError::Codec(e.to_string()))?,
+        ContainerEncoding::MessagePack => {
+            rmp_serde::from_slice(&raw_payload).map_err(|e| ContainerError::Codec(e.to_string()))?
+        }
     };
 
     let report = validate_trace_file(&trace, limits)?;

@@ -6,11 +6,10 @@ use crate::privacy::{PrivacyLevel, PrivacyPolicy};
 use crate::schema::{
     BaseEventV3, CoverageReport, EventPayloadV3, EventSource, EventV3, EvidenceLevel,
     Fnv1a64Writer, GapCode, Insets, IntegrityReport, IntegrityStatus, MarkCode, MarkDictEntry,
-    MarkNamespace, NodeRefId, OpV3, PROTOCOL_MAJOR, PROTOCOL_MINOR, PROTOCOL_VERSION,
-    PointerPhase, SegmentChecksum, SurfaceDescriptor, SurfaceKind, TargetResolution, TextStyleMeta,
-    TimeKind, TimeRange, TouchPhase, TraceFileV3, ViewKindTag, ViewportState,
-    default_mark_dictionary, default_role_dictionary, default_test_id_dictionary,
-    deserialize_u32_map, format_checksum,
+    MarkNamespace, NodeRefId, OpV3, PROTOCOL_MAJOR, PROTOCOL_MINOR, PROTOCOL_VERSION, PointerPhase,
+    SegmentChecksum, SurfaceDescriptor, SurfaceKind, TargetResolution, TextStyleMeta, TimeKind,
+    TimeRange, TouchPhase, TraceFileV3, ViewKindTag, ViewportState, default_mark_dictionary,
+    default_role_dictionary, default_test_id_dictionary, deserialize_u32_map, format_checksum,
 };
 use crate::validate::{ImportLimits, ValidationError};
 
@@ -555,12 +554,7 @@ pub fn upgrade_v2_to_v3(
                     },
                 });
             }
-            LegacyEventPayloadV2::Scroll {
-                id,
-                x,
-                y,
-                is_final,
-            } => {
+            LegacyEventPayloadV2::Scroll { id, x, y, is_final } => {
                 seq_counter += 1;
                 events_v3.push(EventV3 {
                     base: base_for(seq_counter),

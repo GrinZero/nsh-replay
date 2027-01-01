@@ -36,9 +36,7 @@ impl MultiSurfaceMirrorReducer {
     }
 
     pub fn is_surface_corrupted(&self, surface_id: u32) -> bool {
-        self.surfaces
-            .get(&surface_id)
-            .is_some_and(|s| s.corrupted)
+        self.surfaces.get(&surface_id).is_some_and(|s| s.corrupted)
     }
 
     pub fn approx_heap_bytes(&self) -> usize {
@@ -94,12 +92,8 @@ impl MultiSurfaceMirrorReducer {
             return;
         }
 
-        let surf = self.ensure_surface_mut(
-            sid,
-            event.base.window_instance,
-            event.base.space_id,
-            epoch,
-        );
+        let surf =
+            self.ensure_surface_mut(sid, event.base.window_instance, event.base.space_id, epoch);
 
         if epoch > surf.epoch {
             let desc = SurfaceDescriptor {
@@ -164,9 +158,10 @@ impl MultiSurfaceMirrorReducer {
 
                 // Detach from any previous parent on same surface if re-registering.
                 if let Some(prev_parent) = surf.nodes.get(node_id).and_then(|n| n.parent)
-                    && let Some(old_p) = surf.nodes.get_mut(&prev_parent) {
-                        old_p.children.retain(|&c| c != *node_id);
-                    }
+                    && let Some(old_p) = surf.nodes.get_mut(&prev_parent)
+                {
+                    old_p.children.retain(|&c| c != *node_id);
+                }
 
                 let existing_children = surf
                     .nodes
@@ -203,12 +198,13 @@ impl MultiSurfaceMirrorReducer {
                 );
 
                 if let Some(pid) = *parent
-                    && let Some(pnode) = surf.nodes.get_mut(&pid) {
-                        if !pnode.children.contains(node_id) {
-                            pnode.children.push(*node_id);
-                        }
-                        pnode.last_change_seq = seq;
+                    && let Some(pnode) = surf.nodes.get_mut(&pid)
+                {
+                    if !pnode.children.contains(node_id) {
+                        pnode.children.push(*node_id);
                     }
+                    pnode.last_change_seq = seq;
+                }
                 if !surf.tree_order.contains(node_id) {
                     surf.tree_order.push(*node_id);
                 }
@@ -229,14 +225,16 @@ impl MultiSurfaceMirrorReducer {
                     let old_parent = surf.nodes.get(node_id).and_then(|n| n.parent);
                     if old_parent != *new_parent_opt {
                         if let Some(old_p) = old_parent
-                            && let Some(pnode) = surf.nodes.get_mut(&old_p) {
-                                pnode.children.retain(|&c| c != *node_id);
-                            }
+                            && let Some(pnode) = surf.nodes.get_mut(&old_p)
+                        {
+                            pnode.children.retain(|&c| c != *node_id);
+                        }
                         if let Some(new_p) = *new_parent_opt
                             && let Some(pnode) = surf.nodes.get_mut(&new_p)
-                                && !pnode.children.contains(node_id) {
-                                    pnode.children.push(*node_id);
-                                }
+                            && !pnode.children.contains(node_id)
+                        {
+                            pnode.children.push(*node_id);
+                        }
                         if let Some(node) = surf.nodes.get_mut(node_id) {
                             node.parent = *new_parent_opt;
                         }
@@ -277,14 +275,16 @@ impl MultiSurfaceMirrorReducer {
             EventPayloadV3::UnregisterNode { node_id, .. } => {
                 if let Some(removed) = surf.nodes.remove(node_id) {
                     if let Some(p) = removed.parent
-                        && let Some(pnode) = surf.nodes.get_mut(&p) {
-                            pnode.children.retain(|&c| c != *node_id);
-                        }
+                        && let Some(pnode) = surf.nodes.get_mut(&p)
+                    {
+                        pnode.children.retain(|&c| c != *node_id);
+                    }
                     for child_id in removed.children {
                         if let Some(cnode) = surf.nodes.get_mut(&child_id)
-                            && cnode.parent == Some(*node_id) {
-                                cnode.parent = None;
-                            }
+                            && cnode.parent == Some(*node_id)
+                        {
+                            cnode.parent = None;
+                        }
                     }
                 }
                 surf.tree_order.retain(|&n| n != *node_id);
@@ -446,9 +446,10 @@ fn apply_op_to_surface(surf: &mut SurfaceMirrorState, op: &OpV3, seq: u64) {
         } => {
             let prev_parent = surf.nodes.get(child).and_then(|n| n.parent);
             if let Some(old_p) = prev_parent
-                && let Some(pnode) = surf.nodes.get_mut(&old_p) {
-                    pnode.children.retain(|&c| c != *child);
-                }
+                && let Some(pnode) = surf.nodes.get_mut(&old_p)
+            {
+                pnode.children.retain(|&c| c != *child);
+            }
             if let Some(pnode) = surf.nodes.get_mut(parent) {
                 pnode.children.retain(|&c| c != *child);
                 if let Some(before_id) = before {
@@ -470,10 +471,11 @@ fn apply_op_to_surface(surf: &mut SurfaceMirrorState, op: &OpV3, seq: u64) {
         OpV3::Remove { id } => {
             let prev_parent = surf.nodes.get(id).and_then(|n| n.parent);
             if let Some(p) = prev_parent
-                && let Some(pnode) = surf.nodes.get_mut(&p) {
-                    pnode.children.retain(|&c| c != *id);
-                    pnode.last_change_seq = seq;
-                }
+                && let Some(pnode) = surf.nodes.get_mut(&p)
+            {
+                pnode.children.retain(|&c| c != *id);
+                pnode.last_change_seq = seq;
+            }
             if let Some(node) = surf.nodes.get_mut(id) {
                 node.parent = None;
                 node.last_change_seq = seq;
@@ -482,14 +484,16 @@ fn apply_op_to_surface(surf: &mut SurfaceMirrorState, op: &OpV3, seq: u64) {
         OpV3::Delete { id } => {
             if let Some(removed) = surf.nodes.remove(id) {
                 if let Some(p) = removed.parent
-                    && let Some(pnode) = surf.nodes.get_mut(&p) {
-                        pnode.children.retain(|&c| c != *id);
-                    }
+                    && let Some(pnode) = surf.nodes.get_mut(&p)
+                {
+                    pnode.children.retain(|&c| c != *id);
+                }
                 for child_id in removed.children {
                     if let Some(cnode) = surf.nodes.get_mut(&child_id)
-                        && cnode.parent == Some(*id) {
-                            cnode.parent = None;
-                        }
+                        && cnode.parent == Some(*id)
+                    {
+                        cnode.parent = None;
+                    }
                 }
             }
             surf.tree_order.retain(|&n| n != *id);

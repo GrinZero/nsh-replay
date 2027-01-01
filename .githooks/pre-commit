@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+
+repo_root=$(git rev-parse --show-toplevel)
+cd "$repo_root"
+
+failed=0
+
+staged_rs=$(git diff --cached --name-only --diff-filter=ACMR -- '*.rs')
+if [ -n "$staged_rs" ]; then
+  if ! cargo fmt --all -- --check; then
+    echo "" >&2
+    echo "ERROR: Rust formatting check failed." >&2
+    echo "Fix with: cargo fmt --all" >&2
+    failed=1
+  fi
+fi
+
+if git grep --cached -nE '(/Users/|/home/[a-zA-Z0-9._-]+/)' -- ':!.github/workflows/ci.yml' ':!.githooks/pre-commit'; then
+  echo "" >&2
+  echo "ERROR: Personal absolute path detected in staged files." >&2
+  echo "Remove personal /Users/ or /home/<user>/ paths and re-stage your changes." >&2
+  failed=1
+else
+  grep_status=$?
+  if [ "$grep_status" -ne 1 ]; then
+    echo "ERROR: Personal path hygiene check failed with exit code $grep_status." >&2
+    exit "$grep_status"
+  fi
+fi
+
+exit "$failed"

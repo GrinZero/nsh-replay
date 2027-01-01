@@ -203,7 +203,10 @@ impl LiveRegistry {
                         text: entry.text.as_ref().map(|t| t.display.clone()),
                         text_masked: entry.text.as_ref().is_some_and(|t| t.masked),
                         text_char_len: entry.text.as_ref().and_then(|t| t.char_len),
-                        text_style: entry.text.as_ref().and_then(|t| t.style.as_deref().cloned()),
+                        text_style: entry
+                            .text
+                            .as_ref()
+                            .and_then(|t| t.style.as_deref().cloned()),
                         input_state: entry.input_state.clone(),
                         scroll_content: entry.scroll_content,
                         scroll_offset: entry.scroll_offset,
@@ -225,9 +228,10 @@ impl LiveRegistry {
                 .collect();
             for (p, c) in parent_links {
                 if let Some(pnode) = state.nodes.get_mut(&p)
-                    && !pnode.children.contains(&c) {
-                        pnode.children.push(c);
-                    }
+                    && !pnode.children.contains(&c)
+                {
+                    pnode.children.push(c);
+                }
             }
         }
         Some(state)
@@ -357,10 +361,7 @@ impl WriterState {
 
     #[inline]
     fn estimated_resident_bytes(&self) -> usize {
-        let slack_slots = self
-            .events
-            .capacity()
-            .saturating_sub(self.events.len())
+        let slack_slots = self.events.capacity().saturating_sub(self.events.len())
             * (size_of::<EventV3>() + size_of::<usize>());
         self.approx_bytes + slack_slots + self.reducer.approx_heap_bytes()
     }
@@ -427,11 +428,14 @@ impl WriterState {
             return;
         }
         let last_t = self.last_keyframe_t_us.get(&surface_id).copied();
-        let ev_count = self.events_since_keyframe.get(&surface_id).copied().unwrap_or(0);
+        let ev_count = self
+            .events_since_keyframe
+            .get(&surface_id)
+            .copied()
+            .unwrap_or(0);
         let due_first = last_t.is_none();
-        let due_time = last_t.is_some_and(|t| {
-            logical_t.saturating_sub(t) >= self.config.keyframe_interval_us
-        });
+        let due_time =
+            last_t.is_some_and(|t| logical_t.saturating_sub(t) >= self.config.keyframe_interval_us);
         let due_events = ev_count >= self.config.keyframe_event_interval;
         if !(due_first || due_time || due_events) {
             return;
@@ -867,9 +871,10 @@ impl SessionRecorderV3 {
 
     fn surface_routing(&self, surface_id: u32) -> (u32, u32) {
         if let Ok(reg) = self.registry.lock()
-            && let Some(desc) = reg.surfaces.get(&surface_id) {
-                return (desc.window_instance, desc.space_id);
-            }
+            && let Some(desc) = reg.surfaces.get(&surface_id)
+        {
+            return (desc.window_instance, desc.space_id);
+        }
         (1, 1)
     }
 
@@ -895,7 +900,9 @@ impl SessionRecorderV3 {
             reg.surfaces.insert(sid, desc.clone());
             reg.nodes.entry(sid).or_default();
         }
-        let _ = self.tx.try_send(WriterCommand::RegisterSurface(desc.clone()));
+        let _ = self
+            .tx
+            .try_send(WriterCommand::RegisterSurface(desc.clone()));
         if !self.is_active() {
             return;
         }
@@ -967,9 +974,7 @@ impl SessionRecorderV3 {
             self.policy
                 .resolve_marker(node.raw_test_id.as_deref().or(node.role_code.as_deref()))
         });
-        let test_id_code = self
-            .policy
-            .allowlist_test_id(node.raw_test_id.as_deref());
+        let test_id_code = self.policy.allowlist_test_id(node.raw_test_id.as_deref());
 
         let (effective_privacy, is_masked_interior, event_text, win, space) = {
             let Ok(mut reg) = self.registry.lock() else {
@@ -983,9 +988,9 @@ impl SessionRecorderV3 {
                 own_privacy,
                 node.frame,
             );
-            let interior = reg
-                .privacy_index
-                .is_masked_subtree_interior(node.surface_id, epoch, node.node_id);
+            let interior =
+                reg.privacy_index
+                    .is_masked_subtree_interior(node.surface_id, epoch, node.node_id);
 
             let redacted_text = node.raw_text.as_deref().map(|raw| {
                 let r = self.policy.redact_text(raw, eff);
@@ -1095,7 +1100,8 @@ impl SessionRecorderV3 {
                 return false;
             };
             if let Some(f) = frame {
-                reg.privacy_index.update_frame(surface_id, epoch, node_id, f);
+                reg.privacy_index
+                    .update_frame(surface_id, epoch, node_id, f);
             }
             let eff = reg
                 .privacy_index
@@ -1332,10 +1338,11 @@ impl SessionRecorderV3 {
         if is_continuous {
             if let Ok(mut map) = self.last_pointer_t_us.lock() {
                 if let Some(&prev) = map.get(&surface_id)
-                    && t_us.saturating_sub(prev) < POINTER_COALESCE_INTERVAL_US {
-                        self.dropped_pointer_events.fetch_add(1, Ordering::Relaxed);
-                        return false;
-                    }
+                    && t_us.saturating_sub(prev) < POINTER_COALESCE_INTERVAL_US
+                {
+                    self.dropped_pointer_events.fetch_add(1, Ordering::Relaxed);
+                    return false;
+                }
                 map.insert(surface_id, t_us);
             }
         } else if let Ok(mut map) = self.last_pointer_t_us.lock() {
@@ -1549,10 +1556,11 @@ impl SessionRecorderV3 {
         if !is_final {
             if let Ok(mut map) = self.last_scroll_t_us.lock() {
                 if let Some(&prev) = map.get(&(surface_id, node_id))
-                    && t_us.saturating_sub(prev) < SCROLL_COALESCE_INTERVAL_US {
-                        self.dropped_scroll_events.fetch_add(1, Ordering::Relaxed);
-                        return;
-                    }
+                    && t_us.saturating_sub(prev) < SCROLL_COALESCE_INTERVAL_US
+                {
+                    self.dropped_scroll_events.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
                 map.insert((surface_id, node_id), t_us);
             }
         } else if let Ok(mut map) = self.last_scroll_t_us.lock() {
@@ -1705,11 +1713,7 @@ impl SessionRecorderV3 {
     }
 
     pub fn stats(&self) -> RecorderStats {
-        let surface_count = self
-            .registry
-            .lock()
-            .map(|r| r.surfaces.len())
-            .unwrap_or(0);
+        let surface_count = self.registry.lock().map(|r| r.surfaces.len()).unwrap_or(0);
         RecorderStats {
             active: self.is_active(),
             current_epoch: self.current_epoch(),
@@ -1738,9 +1742,10 @@ impl SessionRecorderV3 {
             .map_err(|_| RecorderError::AlreadyStopped)?;
         let trace = reply_rx.recv().map_err(|_| RecorderError::WriterPanicked)?;
         if let Ok(mut guard) = self.writer_handle.lock()
-            && let Some(handle) = guard.take() {
-                let _ = handle.join();
-            }
+            && let Some(handle) = guard.take()
+        {
+            let _ = handle.join();
+        }
         Ok(trace)
     }
 

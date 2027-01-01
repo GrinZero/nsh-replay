@@ -13,13 +13,16 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
 
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+
+      - name: Check Rust formatting (rustfmt)
+        run: cargo fmt --all -- --check
 
       - name: Run Rust workspace clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -40,7 +43,7 @@ jobs:
 
       - name: Repository hygiene check (no local absolute paths)
         run: |
-          if git grep -nE '(/Users/|/home/[a-zA-Z0-9._-]+/)' -- ':!.github/workflows/ci.yml'; then
+          if git grep -nE '(/Users/|/home/[a-zA-Z0-9._-]+/)' -- ':!.github/workflows/ci.yml' ':!.githooks/pre-commit'; then
             echo "ERROR: Personal absolute path detected in tracked files."
             exit 1
           fi

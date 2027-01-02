@@ -196,9 +196,10 @@ mod imp {
             return None;
         }
         if let Some(id) = unsafe { view_identifier(view) }
-            && id == marker {
-                return Some(view);
-            }
+            && id == marker
+        {
+            return Some(view);
+        }
         let subviews = unsafe { msg_ptr(view, sel(c"subviews")) };
         if subviews.is_null() {
             return None;
@@ -303,12 +304,18 @@ mod imp {
             while let Some((view, parent_id, depth)) = stack.pop() {
                 if nodes.len() >= req.budget.max_nodes {
                     partial = true;
-                    partial_reason = Some(format!("max_nodes budget ({}) reached", req.budget.max_nodes));
+                    partial_reason = Some(format!(
+                        "max_nodes budget ({}) reached",
+                        req.budget.max_nodes
+                    ));
                     break;
                 }
                 if started.elapsed().as_millis() as u64 > req.budget.timeout_ms {
                     partial = true;
-                    partial_reason = Some(format!("timeout budget ({} ms) reached", req.budget.timeout_ms));
+                    partial_reason = Some(format!(
+                        "timeout budget ({} ms) reached",
+                        req.budget.timeout_ms
+                    ));
                     break;
                 }
 

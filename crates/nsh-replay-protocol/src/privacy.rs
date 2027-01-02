@@ -14,7 +14,6 @@ pub enum PrivacyLevel {
     MaskSubtree = 2,
 }
 
-
 impl PrivacyLevel {
     /// Inherited privacy level always takes the stricter policy between parent and child.
     pub fn inherit(parent: PrivacyLevel, own: PrivacyLevel) -> PrivacyLevel {
@@ -510,7 +509,8 @@ impl SpatialPrivacyIndex {
                     scroll_offset,
                 },
             );
-            let (eff, walk_steps) = compute_effective_privacy_from_ancestors(&surface.nodes, node_id);
+            let (eff, walk_steps) =
+                compute_effective_privacy_from_ancestors(&surface.nodes, node_id);
             steps += walk_steps;
             if let Some(n) = surface.nodes.get_mut(&node_id) {
                 n.effective_privacy = eff;
@@ -751,14 +751,14 @@ impl SpatialPrivacyIndex {
             }
             if let Some(rect) = self.screen_rect(map, nid)
                 && rect[2] > 0.0
-                    && rect[3] > 0.0
-                    && x >= rect[0]
-                    && x <= rect[0] + rect[2]
-                    && y >= rect[1]
-                    && y <= rect[1] + rect[3]
-                {
-                    return Some((nid, rect));
-                }
+                && rect[3] > 0.0
+                && x >= rect[0]
+                && x <= rect[0] + rect[2]
+                && y >= rect[1]
+                && y <= rect[1] + rect[3]
+            {
+                return Some((nid, rect));
+            }
         }
         None
     }

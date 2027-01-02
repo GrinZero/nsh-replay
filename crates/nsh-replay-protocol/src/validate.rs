@@ -38,12 +38,10 @@ pub enum ValidationError {
     #[error("non-monotonic seq at index {index}: prev={prev}, curr={curr}")]
     NonMonotonicSeq { index: usize, prev: u64, curr: u64 },
     #[error("duplicate active node ({surface_id}, {id}) at seq {seq}")]
-    DuplicateActiveNode {
-        surface_id: u32,
-        id: u32,
-        seq: u64,
-    },
-    #[error("cross-surface or unknown parent {parent} for child {child} on surface {surface_id} at seq {seq}")]
+    DuplicateActiveNode { surface_id: u32, id: u32, seq: u64 },
+    #[error(
+        "cross-surface or unknown parent {parent} for child {child} on surface {surface_id} at seq {seq}"
+    )]
     InvalidParentReference {
         surface_id: u32,
         parent: u32,
@@ -57,11 +55,7 @@ pub enum ValidationError {
         seq: u64,
     },
     #[error("cycle detected involving node {id} on surface {surface_id} at seq {seq}")]
-    CycleDetected {
-        surface_id: u32,
-        id: u32,
-        seq: u64,
-    },
+    CycleDetected { surface_id: u32, id: u32, seq: u64 },
     #[error("tree depth exceeded limit ({depth} > {limit}) at seq {seq}")]
     TreeDepthExceeded {
         depth: usize,
@@ -72,7 +66,9 @@ pub enum ValidationError {
     OutOfBoundsCoord { value: f32, seq: u64 },
     #[error("invalid color format '{color}' at seq {seq}")]
     InvalidColor { color: String, seq: u64 },
-    #[error("privacy invariant violation: sensitive/redacted input leaked char_len or bucket at seq {seq}")]
+    #[error(
+        "privacy invariant violation: sensitive/redacted input leaked char_len or bucket at seq {seq}"
+    )]
     SensitiveInputLengthLeak { seq: u64 },
     #[error("event count mismatch: header={expected}, actual={actual} (file truncated)")]
     EventCountMismatch { expected: usize, actual: usize },
@@ -688,13 +684,8 @@ pub fn validate_trace_file(
                         seq,
                     });
                 }
-                let (depth, delta) = entry.attach_or_reparent(
-                    sid,
-                    *node_id,
-                    *parent,
-                    limits.max_tree_depth,
-                    seq,
-                )?;
+                let (depth, delta) =
+                    entry.attach_or_reparent(sid, *node_id, *parent, limits.max_tree_depth, seq)?;
                 total_nodes = (total_nodes as isize + delta) as usize;
                 max_nodes_seen = max_nodes_seen.max(total_nodes);
                 max_depth_seen = max_depth_seen.max(depth);

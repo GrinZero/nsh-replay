@@ -1,21 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    BaseEventV3, BatchPrivacyNode, CoverageReport, DEFAULT_ZSTD_LEVEL, EventPayloadV3,
-    EventSource, EventV3, EvidenceLevel, Fnv1a64Writer, GapCode, ImportLimits, Insets,
-    IntegrityReport, IntegrityStatus, MultiSurfaceMirrorReducer, NodeStyle, OpV3, PROTOCOL_MAJOR,
-    PROTOCOL_MINOR, PROTOCOL_VERSION, PointerEventsMode, PrivacyLevel, PrivacyPolicy,
-    RedactedTextPayload, SpatialPrivacyIndex, SurfaceDescriptor, SurfaceKind, TimeKind, TimeRange,
-    TraceFileV3, TraceImportOptions, ValidationError, ViewKindTag, ViewportState,
-    decode_any_trace_bytes, decode_nshrec_zst, default_mark_dictionary, default_role_dictionary,
+    BaseEventV3, BatchPrivacyNode, CoverageReport, DEFAULT_ZSTD_LEVEL, EventPayloadV3, EventSource,
+    EventV3, EvidenceLevel, Fnv1a64Writer, GapCode, ImportLimits, Insets, IntegrityReport,
+    IntegrityStatus, MultiSurfaceMirrorReducer, NodeStyle, OpV3, PROTOCOL_MAJOR, PROTOCOL_MINOR,
+    PROTOCOL_VERSION, PointerEventsMode, PrivacyLevel, PrivacyPolicy, RedactedTextPayload,
+    SpatialPrivacyIndex, SurfaceDescriptor, SurfaceKind, TimeKind, TimeRange, TraceFileV3,
+    TraceImportOptions, ValidationError, ViewKindTag, ViewportState, decode_any_trace_bytes,
+    decode_nshrec_zst, default_mark_dictionary, default_role_dictionary,
     default_test_id_dictionary, encode_nshrec_zst, format_checksum, import_nsh_test_trace,
     validate_trace_file,
 };
 
-fn build_v3_file(
-    surfaces: BTreeMap<u32, SurfaceDescriptor>,
-    events: Vec<EventV3>,
-) -> TraceFileV3 {
+fn build_v3_file(surfaces: BTreeMap<u32, SurfaceDescriptor>, events: Vec<EventV3>) -> TraceFileV3 {
     let mut hasher = Fnv1a64Writer::new();
     serde_json::to_writer(&mut hasher, &events).unwrap();
     let checksum = format_checksum(hasher.finish());
@@ -64,7 +61,10 @@ fn password_zero_length_leakage_and_validator_rejection() {
         called = true;
         Some(42)
     });
-    assert!(!called, "raw_len_fn must never be invoked for secure inputs");
+    assert!(
+        !called,
+        "raw_len_fn must never be invoked for secure inputs"
+    );
     assert!(res.redacted);
     assert!(res.secure);
     assert_eq!(res.char_len, None);
@@ -96,7 +96,10 @@ fn password_zero_length_leakage_and_validator_rejection() {
     };
     let json = serde_json::to_string(&ev_short).unwrap();
     assert!(!json.contains("charLen"), "charLen must be omitted: {json}");
-    assert!(!json.contains("stateBucket"), "stateBucket must be omitted: {json}");
+    assert!(
+        !json.contains("stateBucket"),
+        "stateBucket must be omitted: {json}"
+    );
 
     // Validator MUST reject any redacted/secure input carrying Some(0) or Some(5).
     let mut surfaces = BTreeMap::new();
@@ -126,7 +129,10 @@ fn password_zero_length_leakage_and_validator_rejection() {
     };
     let trace = build_v3_file(surfaces, vec![leaky]);
     let err = validate_trace_file(&trace, ImportLimits::default()).unwrap_err();
-    assert!(matches!(err, ValidationError::SensitiveInputLengthLeak { .. }));
+    assert!(matches!(
+        err,
+        ValidationError::SensitiveInputLengthLeak { .. }
+    ));
 }
 
 #[test]
@@ -227,16 +233,42 @@ fn multi_surface_isolation_and_cross_surface_rejection() {
     for ev in &trace.events {
         reducer.apply_event(ev);
     }
-    assert_eq!(reducer.surface(1).unwrap().nodes[&4].frame, [10.0, 20.0, 80.0, 36.0]);
-    assert_eq!(reducer.surface(2).unwrap().nodes[&4].frame, [0.0, 0.0, 300.0, 140.0]);
-    assert_eq!(reducer.surface(1).unwrap().nodes[&4].privacy, PrivacyLevel::SafeStatic);
-    assert_eq!(reducer.surface(2).unwrap().nodes[&4].privacy, PrivacyLevel::MaskSubtree);
+    assert_eq!(
+        reducer.surface(1).unwrap().nodes[&4].frame,
+        [10.0, 20.0, 80.0, 36.0]
+    );
+    assert_eq!(
+        reducer.surface(2).unwrap().nodes[&4].frame,
+        [0.0, 0.0, 300.0, 140.0]
+    );
+    assert_eq!(
+        reducer.surface(1).unwrap().nodes[&4].privacy,
+        PrivacyLevel::SafeStatic
+    );
+    assert_eq!(
+        reducer.surface(2).unwrap().nodes[&4].privacy,
+        PrivacyLevel::MaskSubtree
+    );
 
     // Spatial privacy index must also isolate surfaces: tapping (50, 50) on surface 1 is NOT masked,
     // while tapping (50, 50) on surface 2 IS masked by surface 2's vault node #4!
     let mut spi = SpatialPrivacyIndex::new();
-    spi.upsert_node(1, 1, 4, Some(0), PrivacyLevel::SafeStatic, [10.0, 20.0, 80.0, 36.0]);
-    spi.upsert_node(2, 1, 4, Some(0), PrivacyLevel::MaskSubtree, [0.0, 0.0, 300.0, 140.0]);
+    spi.upsert_node(
+        1,
+        1,
+        4,
+        Some(0),
+        PrivacyLevel::SafeStatic,
+        [10.0, 20.0, 80.0, 36.0],
+    );
+    spi.upsert_node(
+        2,
+        1,
+        4,
+        Some(0),
+        PrivacyLevel::MaskSubtree,
+        [0.0, 0.0, 300.0, 140.0],
+    );
     let (_, _, _, m1) = spi.redact_tap(1, 1, 50.0, 30.0, Some(4));
     let (rx2, ry2, rt2, m2) = spi.redact_tap(2, 1, 50.0, 30.0, Some(4));
     assert!(!m1);
@@ -278,7 +310,10 @@ fn multi_surface_isolation_and_cross_surface_rejection() {
     };
     let bad_trace = build_v3_file(surfaces, vec![ev1, ev2, ev_bad]);
     let err = validate_trace_file(&bad_trace, ImportLimits::default()).unwrap_err();
-    assert!(matches!(err, ValidationError::InvalidParentReference { .. }));
+    assert!(matches!(
+        err,
+        ValidationError::InvalidParentReference { .. }
+    ));
 }
 
 #[test]
@@ -380,8 +415,7 @@ fn legacy_v2_archives_upgrade_safely_and_strip_input_lengths() {
     let v2_zst_path = root.join("real-macos-demo.nshrec.zst");
     if v2_zst_path.exists() {
         let bytes = std::fs::read(&v2_zst_path).unwrap();
-        let (v3, header, report) =
-            decode_any_trace_bytes(&bytes, ImportLimits::default()).unwrap();
+        let (v3, header, report) = decode_any_trace_bytes(&bytes, ImportLimits::default()).unwrap();
         assert_eq!(header.unwrap().major, 2);
         assert!(report.upgraded_from_v2);
         assert!(v3.legacy_v2_converted);
@@ -528,8 +562,11 @@ fn topology_reparenting_cycle_and_subtree_depth_checks() {
             },
         },
     ];
-    let err = validate_trace_file(&build_v3_file(surfaces.clone(), cycle_events), ImportLimits::default())
-        .unwrap_err();
+    let err = validate_trace_file(
+        &build_v3_file(surfaces.clone(), cycle_events),
+        ImportLimits::default(),
+    )
+    .unwrap_err();
     assert!(
         matches!(
             err,
@@ -599,9 +636,11 @@ fn topology_reparenting_cycle_and_subtree_depth_checks() {
             pointer_events: None,
         },
     });
-    let report =
-        validate_trace_file(&build_v3_file(surfaces.clone(), ok_events), ImportLimits::default())
-            .unwrap();
+    let report = validate_trace_file(
+        &build_v3_file(surfaces.clone(), ok_events),
+        ImportLimits::default(),
+    )
+    .unwrap();
     assert_eq!(report.max_depth_seen, 128);
 
     // Reparenting 200 under 125 (depth 126) puts 202@129 -> TreeDepthExceeded
@@ -661,9 +700,11 @@ fn topology_unregister_node_orphan_promotion_updates_depths_and_count() {
         prev = nid;
         seq += 1;
     }
-    let report =
-        validate_trace_file(&build_v3_file(surfaces.clone(), events.clone()), ImportLimits::default())
-            .unwrap();
+    let report = validate_trace_file(
+        &build_v3_file(surfaces.clone(), events.clone()),
+        ImportLimits::default(),
+    )
+    .unwrap();
     assert_eq!(report.max_depth_seen, 128);
     assert_eq!(report.max_nodes_seen, 129); // root(0), 2, 3, and 126 nodes = 129 active
 
@@ -788,7 +829,14 @@ fn topology_trace_batch_create_insert_remove_delete_and_cycle() {
     )
     .unwrap_err();
     assert!(
-        matches!(err, ValidationError::CycleDetected { surface_id: 1, seq: 1, .. }),
+        matches!(
+            err,
+            ValidationError::CycleDetected {
+                surface_id: 1,
+                seq: 1,
+                ..
+            }
+        ),
         "unexpected error: {err:?}"
     );
 }
@@ -843,7 +891,8 @@ fn topology_dangling_parent_materialization_revalidates_subtree() {
         max_tree_depth: 3,
         ..ImportLimits::default()
     };
-    let err = validate_trace_file(&build_v3_file(surfaces.clone(), materialized), limits).unwrap_err();
+    let err =
+        validate_trace_file(&build_v3_file(surfaces.clone(), materialized), limits).unwrap_err();
     assert!(
         matches!(
             err,
@@ -857,11 +906,9 @@ fn topology_dangling_parent_materialization_revalidates_subtree() {
     );
 
     // Registering the missing parent under its own descendant must be rejected as a cycle.
-    let cyclic = vec![
-        dangling_batch,
-        make_register_node(2, 1, 99, Some(2)),
-    ];
-    let err = validate_trace_file(&build_v3_file(surfaces, cyclic), ImportLimits::default()).unwrap_err();
+    let cyclic = vec![dangling_batch, make_register_node(2, 1, 99, Some(2))];
+    let err =
+        validate_trace_file(&build_v3_file(surfaces, cyclic), ImportLimits::default()).unwrap_err();
     assert!(
         matches!(
             err,
@@ -908,7 +955,8 @@ fn topology_node_count_limit_is_global_for_update_batch_and_keyframe() {
         update_parent(2, 2, 1),
         update_parent(3, 3, 2),
     ];
-    let err = validate_trace_file(&build_v3_file(surfaces.clone(), update_events), limits).unwrap_err();
+    let err =
+        validate_trace_file(&build_v3_file(surfaces.clone(), update_events), limits).unwrap_err();
     assert!(
         matches!(
             err,
@@ -948,7 +996,8 @@ fn topology_node_count_limit_is_global_for_update_batch_and_keyframe() {
             skipped: 0,
         },
     }];
-    let err = validate_trace_file(&build_v3_file(surfaces.clone(), batch_events), limits).unwrap_err();
+    let err =
+        validate_trace_file(&build_v3_file(surfaces.clone(), batch_events), limits).unwrap_err();
     assert!(
         matches!(
             err,
@@ -1036,7 +1085,8 @@ fn topology_node_count_limit_is_global_for_update_batch_and_keyframe() {
         max_nodes: 2,
         ..ImportLimits::default()
     };
-    let err = validate_trace_file(&build_v3_file(two_surfaces, vec![keyframe]), tight_limits).unwrap_err();
+    let err = validate_trace_file(&build_v3_file(two_surfaces, vec![keyframe]), tight_limits)
+        .unwrap_err();
     assert!(
         matches!(
             err,
@@ -1152,11 +1202,20 @@ fn topology_keyframe_reset_and_validation() {
             missing_reasons: Vec::new(),
         },
     };
-    let err =
-        validate_trace_file(&build_v3_file(surfaces, vec![bad_kf]), ImportLimits::default())
-            .unwrap_err();
+    let err = validate_trace_file(
+        &build_v3_file(surfaces, vec![bad_kf]),
+        ImportLimits::default(),
+    )
+    .unwrap_err();
     assert!(
-        matches!(err, ValidationError::CycleDetected { surface_id: 1, seq: 1, .. }),
+        matches!(
+            err,
+            ValidationError::CycleDetected {
+                surface_id: 1,
+                seq: 1,
+                ..
+            }
+        ),
         "unexpected error: {err:?}"
     );
 }
@@ -1218,11 +1277,25 @@ fn spatial_privacy_index_out_of_order_reparent_upgrade_downgrade_and_remove() {
 
     // 1. Out-of-order registration: grandchild (3) -> child (2) -> parent (1).
     assert_eq!(
-        spi.upsert_node(1, 1, 3, Some(2), PrivacyLevel::SafeStatic, [4.0, 4.0, 20.0, 20.0]),
+        spi.upsert_node(
+            1,
+            1,
+            3,
+            Some(2),
+            PrivacyLevel::SafeStatic,
+            [4.0, 4.0, 20.0, 20.0]
+        ),
         PrivacyLevel::SafeStatic
     );
     assert_eq!(
-        spi.upsert_node(1, 1, 2, Some(1), PrivacyLevel::SafeStatic, [10.0, 10.0, 60.0, 40.0]),
+        spi.upsert_node(
+            1,
+            1,
+            2,
+            Some(1),
+            PrivacyLevel::SafeStatic,
+            [10.0, 10.0, 60.0, 40.0]
+        ),
         PrivacyLevel::SafeStatic
     );
     assert!(!spi.is_masked_subtree_interior(1, 1, 2));
@@ -1230,7 +1303,14 @@ fn spatial_privacy_index_out_of_order_reparent_upgrade_downgrade_and_remove() {
 
     // Register parent (1) as MaskSubtree -> propagates to 2 and 3.
     assert_eq!(
-        spi.upsert_node(1, 1, 1, None, PrivacyLevel::MaskSubtree, [100.0, 100.0, 200.0, 120.0]),
+        spi.upsert_node(
+            1,
+            1,
+            1,
+            None,
+            PrivacyLevel::MaskSubtree,
+            [100.0, 100.0, 200.0, 120.0]
+        ),
         PrivacyLevel::MaskSubtree
     );
     assert_eq!(spi.effective_privacy(1, 1, 2), PrivacyLevel::MaskSubtree);
@@ -1244,9 +1324,23 @@ fn spatial_privacy_index_out_of_order_reparent_upgrade_downgrade_and_remove() {
     );
 
     // 2. Reparent subtree (2 -> 3) to a SafeStatic root (10) -> downgrades 2 and 3.
-    spi.upsert_node(1, 1, 10, None, PrivacyLevel::SafeStatic, [0.0, 0.0, 400.0, 400.0]);
+    spi.upsert_node(
+        1,
+        1,
+        10,
+        None,
+        PrivacyLevel::SafeStatic,
+        [0.0, 0.0, 400.0, 400.0],
+    );
     assert_eq!(
-        spi.upsert_node(1, 1, 2, Some(10), PrivacyLevel::SafeStatic, [10.0, 10.0, 60.0, 40.0]),
+        spi.upsert_node(
+            1,
+            1,
+            2,
+            Some(10),
+            PrivacyLevel::SafeStatic,
+            [10.0, 10.0, 60.0, 40.0]
+        ),
         PrivacyLevel::SafeStatic
     );
     assert_eq!(spi.effective_privacy(1, 1, 2), PrivacyLevel::SafeStatic);
@@ -1256,19 +1350,47 @@ fn spatial_privacy_index_out_of_order_reparent_upgrade_downgrade_and_remove() {
 
     // 3. Upgrade existing container (10) to MaskSubtree -> propagates to 2 and 3.
     assert_eq!(
-        spi.upsert_node(1, 1, 10, None, PrivacyLevel::MaskSubtree, [0.0, 0.0, 400.0, 400.0]),
+        spi.upsert_node(
+            1,
+            1,
+            10,
+            None,
+            PrivacyLevel::MaskSubtree,
+            [0.0, 0.0, 400.0, 400.0]
+        ),
         PrivacyLevel::MaskSubtree
     );
     assert_eq!(spi.effective_privacy(1, 1, 2), PrivacyLevel::MaskSubtree);
     assert_eq!(spi.effective_privacy(1, 1, 3), PrivacyLevel::MaskSubtree);
 
     // Add shielded inner MaskSubtree branch: 10 -> 20 (MaskSubtree) -> 21 (SafeStatic).
-    spi.upsert_node(1, 1, 20, Some(10), PrivacyLevel::MaskSubtree, [10.0, 10.0, 50.0, 50.0]);
-    spi.upsert_node(1, 1, 21, Some(20), PrivacyLevel::SafeStatic, [2.0, 2.0, 10.0, 10.0]);
+    spi.upsert_node(
+        1,
+        1,
+        20,
+        Some(10),
+        PrivacyLevel::MaskSubtree,
+        [10.0, 10.0, 50.0, 50.0],
+    );
+    spi.upsert_node(
+        1,
+        1,
+        21,
+        Some(20),
+        PrivacyLevel::SafeStatic,
+        [2.0, 2.0, 10.0, 10.0],
+    );
 
     // 4. Downgrade root (10) to MaskText -> 2 & 3 downgrade to MaskText, while 20 & 21 stay MaskSubtree!
     assert_eq!(
-        spi.upsert_node(1, 1, 10, None, PrivacyLevel::MaskText, [0.0, 0.0, 400.0, 400.0]),
+        spi.upsert_node(
+            1,
+            1,
+            10,
+            None,
+            PrivacyLevel::MaskText,
+            [0.0, 0.0, 400.0, 400.0]
+        ),
         PrivacyLevel::MaskText
     );
     assert_eq!(spi.effective_privacy(1, 1, 2), PrivacyLevel::MaskText);
@@ -1284,12 +1406,26 @@ fn spatial_privacy_index_out_of_order_reparent_upgrade_downgrade_and_remove() {
     assert!(!spi.is_masked_subtree_interior(1, 1, 21));
 
     // Re-inserting parent (20) as MaskSubtree re-propagates to orphaned child (21).
-    spi.upsert_node(1, 1, 20, Some(10), PrivacyLevel::MaskSubtree, [10.0, 10.0, 50.0, 50.0]);
+    spi.upsert_node(
+        1,
+        1,
+        20,
+        Some(10),
+        PrivacyLevel::MaskSubtree,
+        [10.0, 10.0, 50.0, 50.0],
+    );
     assert_eq!(spi.effective_privacy(1, 1, 21), PrivacyLevel::MaskSubtree);
     assert!(spi.is_masked_subtree_interior(1, 1, 21));
 
     // 6. Clear operations reset surface/epoch state cleanly.
-    spi.upsert_node(2, 1, 99, None, PrivacyLevel::MaskSubtree, [0.0, 0.0, 50.0, 50.0]);
+    spi.upsert_node(
+        2,
+        1,
+        99,
+        None,
+        PrivacyLevel::MaskSubtree,
+        [0.0, 0.0, 50.0, 50.0],
+    );
     spi.clear_surface_epoch(1, 1);
     assert_eq!(spi.effective_privacy(1, 1, 20), PrivacyLevel::MaskText); // missing -> default
     assert_eq!(spi.effective_privacy(2, 1, 99), PrivacyLevel::MaskSubtree);
@@ -1303,11 +1439,25 @@ fn spatial_privacy_index_cycle_safety_and_oracle_parity() {
 
     // Self-loop upgrade & downgrade: 1 -> 1.
     assert_eq!(
-        spi.upsert_node(1, 1, 1, Some(1), PrivacyLevel::MaskSubtree, [0.0, 0.0, 10.0, 10.0]),
+        spi.upsert_node(
+            1,
+            1,
+            1,
+            Some(1),
+            PrivacyLevel::MaskSubtree,
+            [0.0, 0.0, 10.0, 10.0]
+        ),
         PrivacyLevel::MaskSubtree
     );
     assert_eq!(
-        spi.upsert_node(1, 1, 1, Some(1), PrivacyLevel::SafeStatic, [0.0, 0.0, 10.0, 10.0]),
+        spi.upsert_node(
+            1,
+            1,
+            1,
+            Some(1),
+            PrivacyLevel::SafeStatic,
+            [0.0, 0.0, 10.0, 10.0]
+        ),
         PrivacyLevel::SafeStatic
     );
     spi.remove_node(1, 1, 1);
@@ -1406,13 +1556,15 @@ fn spatial_privacy_index_cycle_safety_and_oracle_parity() {
             spi_diff.reindex_surface_epoch(
                 1,
                 1,
-                oracle.iter().map(|(&id, &(parent, own_privacy))| BatchPrivacyNode {
-                    node_id: id,
-                    parent,
-                    own_privacy,
-                    frame: [0.0, 0.0, 10.0, 10.0],
-                    scroll_offset: [0.0, 0.0],
-                }),
+                oracle
+                    .iter()
+                    .map(|(&id, &(parent, own_privacy))| BatchPrivacyNode {
+                        node_id: id,
+                        parent,
+                        own_privacy,
+                        frame: [0.0, 0.0, 10.0, 10.0],
+                        scroll_offset: [0.0, 0.0],
+                    }),
             );
         }
 

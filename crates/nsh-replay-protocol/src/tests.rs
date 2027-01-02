@@ -418,6 +418,778 @@ fn insets_effective_bottom_never_double_adds() {
     assert_eq!(no_kb.effective_bottom(), 34.0);
 }
 
+fn make_base_event(seq: u64, surface_id: u32, epoch: u32) -> BaseEventV3 {
+    BaseEventV3 {
+        seq,
+        surface_id,
+        epoch,
+        window_instance: surface_id,
+        space_id: surface_id,
+        source: EventSource::TsxL1,
+        evidence: EvidenceLevel::Observed,
+        time_kind: TimeKind::Monotonic,
+        t_us: Some(seq * 100),
+        ordinal: None,
+    }
+}
+
+fn make_register_node(seq: u64, surface_id: u32, node_id: u32, parent: Option<u32>) -> EventV3 {
+    EventV3 {
+        base: make_base_event(seq, surface_id, 1),
+        payload: EventPayloadV3::RegisterNode {
+            node_id,
+            generation: 1,
+            parent,
+            view_kind: ViewKindTag::View,
+            role_code: None,
+            test_id_code: None,
+            privacy: PrivacyLevel::MaskText,
+            frame: [0.0, 0.0, 100.0, 20.0],
+            style: NodeStyle::default(),
+            text: None,
+            scroll_content: None,
+            modal: None,
+            placeholder: None,
+            pointer_events: PointerEventsMode::Auto,
+        },
+    }
+}
+
+fn make_single_surface() -> BTreeMap<u32, SurfaceDescriptor> {
+    let mut surfaces = BTreeMap::new();
+    surfaces.insert(
+        1,
+        SurfaceDescriptor {
+            surface_id: 1,
+            window_instance: 1,
+            space_id: 1,
+            root: 0,
+            kind: SurfaceKind::MainWindow,
+            label_code: "main".to_string(),
+            viewport: ViewportState::default(),
+        },
+    );
+    surfaces
+}
+
+#[test]
+fn topology_deep_chain_128_valid_and_129_rejected() {
+    let surfaces = make_single_surface();
+
+    // Depth 128: root(0) + 127 children (1..=127)
+    let events_128: Vec<EventV3> = (1u32..=127)
+        .map(|i| make_register_node(u64::from(i), 1, i, Some(i - 1)))
+        .collect();
+    let trace_128 = build_v3_file(surfaces.clone(), events_128.clone());
+    let report = validate_trace_file(&trace_128, ImportLimits::default()).unwrap();
+    assert_eq!(report.max_nodes_seen, 128);
+    assert_eq!(report.max_depth_seen, 128);
+
+    // Depth 129: adding node 128 under 127 must fail at seq 128
+    let mut events_129 = events_128;
+    events_129.push(make_register_node(128, 1, 128, Some(127)));
+    let trace_129 = build_v3_file(surfaces, events_129);
+    let err = validate_trace_file(&trace_129, ImportLimits::default()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ValidationError::TreeDepthExceeded {
+                depth: 129,
+                limit: 128,
+                seq: 128
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[test]
+fn topology_reparenting_cycle_and_subtree_depth_checks() {
+    let surfaces = make_single_surface();
+
+    // Cycle via UpdateNode: 0 <- 1 <- 2 <- 3, then reparent 1 -> 3
+    let cycle_events = vec![
+        make_register_node(1, 1, 1, Some(0)),
+        make_register_node(2, 1, 2, Some(1)),
+        make_register_node(3, 1, 3, Some(2)),
+        EventV3 {
+            base: make_base_event(4, 1, 1),
+            payload: EventPayloadV3::UpdateNode {
+                node_id: 1,
+                generation: 1,
+                parent: Some(Some(3)),
+                frame: None,
+                style: None,
+                text: None,
+                scroll_content: None,
+                modal: None,
+                privacy: None,
+                pointer_events: None,
+            },
+        },
+    ];
+    let err = validate_trace_file(&build_v3_file(surfaces.clone(), cycle_events), ImportLimits::default())
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ValidationError::CycleDetected {
+                surface_id: 1,
+                id: 1,
+                seq: 4
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    // Cycle via re-registering existing node 1 under its descendant 3
+    let reregister_cycle = vec![
+        make_register_node(1, 1, 1, Some(0)),
+        make_register_node(2, 1, 2, Some(1)),
+        make_register_node(3, 1, 3, Some(2)),
+        make_register_node(4, 1, 1, Some(3)),
+    ];
+    let err = validate_trace_file(
+        &build_v3_file(surfaces.clone(), reregister_cycle),
+        ImportLimits::default(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ValidationError::CycleDetected {
+                surface_id: 1,
+                id: 1,
+                seq: 4
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    // Subtree reparent pushing a descendant to depth 129 must fail at exact seq
+    let mut events = Vec::new();
+    let mut seq = 1u64;
+    // Build chain 0 <- 1 <- ... <- 125 (depth of 125 is 126)
+    for i in 1u32..=125 {
+        events.push(make_register_node(seq, 1, i, Some(i - 1)));
+        seq += 1;
+    }
+    // Build 3-node subtree under root: 0 <- 200 <- 201 <- 202
+    events.push(make_register_node(seq, 1, 200, Some(0)));
+    seq += 1;
+    events.push(make_register_node(seq, 1, 201, Some(200)));
+    seq += 1;
+    events.push(make_register_node(seq, 1, 202, Some(201)));
+    seq += 1;
+
+    // Reparenting 200 under 124 (depth 125) puts 200@126, 201@127, 202@128 -> VALID
+    let mut ok_events = events.clone();
+    ok_events.push(EventV3 {
+        base: make_base_event(seq, 1, 1),
+        payload: EventPayloadV3::UpdateNode {
+            node_id: 200,
+            generation: 1,
+            parent: Some(Some(124)),
+            frame: None,
+            style: None,
+            text: None,
+            scroll_content: None,
+            modal: None,
+            privacy: None,
+            pointer_events: None,
+        },
+    });
+    let report =
+        validate_trace_file(&build_v3_file(surfaces.clone(), ok_events), ImportLimits::default())
+            .unwrap();
+    assert_eq!(report.max_depth_seen, 128);
+
+    // Reparenting 200 under 125 (depth 126) puts 202@129 -> TreeDepthExceeded
+    events.push(EventV3 {
+        base: make_base_event(seq, 1, 1),
+        payload: EventPayloadV3::UpdateNode {
+            node_id: 200,
+            generation: 1,
+            parent: Some(Some(125)),
+            frame: None,
+            style: None,
+            text: None,
+            scroll_content: None,
+            modal: None,
+            privacy: None,
+            pointer_events: None,
+        },
+    });
+    let err =
+        validate_trace_file(&build_v3_file(surfaces, events), ImportLimits::default()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ValidationError::TreeDepthExceeded {
+                depth: 129,
+                limit: 128,
+                seq: s
+            } if s == seq
+        ),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[test]
+fn topology_unregister_node_orphan_promotion_updates_depths_and_count() {
+    let surfaces = make_single_surface();
+
+    // 0 <- 1 <- 2 <- 3 (depths 1, 2, 3, 4)
+    let mut events = vec![
+        make_register_node(1, 1, 1, Some(0)),
+        make_register_node(2, 1, 2, Some(1)),
+        make_register_node(3, 1, 3, Some(2)),
+        EventV3 {
+            base: make_base_event(4, 1, 1),
+            payload: EventPayloadV3::UnregisterNode {
+                node_id: 1,
+                generation: 1,
+            },
+        },
+    ];
+    // After unregistering 1, node 2 is promoted to depth 1 and node 3 to depth 2.
+    // Attaching 126 more nodes (10..=135) under node 3 reaches depth 128 (valid!).
+    let mut seq = 5u64;
+    let mut prev = 3u32;
+    for nid in 10u32..=135 {
+        events.push(make_register_node(seq, 1, nid, Some(prev)));
+        prev = nid;
+        seq += 1;
+    }
+    let report =
+        validate_trace_file(&build_v3_file(surfaces.clone(), events.clone()), ImportLimits::default())
+            .unwrap();
+    assert_eq!(report.max_depth_seen, 128);
+    assert_eq!(report.max_nodes_seen, 129); // root(0), 2, 3, and 126 nodes = 129 active
+
+    // One more node pushes depth to 129 -> rejected at exact seq
+    events.push(make_register_node(seq, 1, 136, Some(prev)));
+    let err =
+        validate_trace_file(&build_v3_file(surfaces, events), ImportLimits::default()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ValidationError::TreeDepthExceeded {
+                depth: 129,
+                limit: 128,
+                seq: s
+            } if s == seq
+        ),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[test]
+fn topology_trace_batch_create_insert_remove_delete_and_cycle() {
+    let surfaces = make_single_surface();
+
+    // Valid create -> insert -> remove -> delete sequence
+    let batch_ok = EventV3 {
+        base: make_base_event(1, 1, 1),
+        payload: EventPayloadV3::TraceBatch {
+            step_verb: "mount".to_string(),
+            batch_ordinal: 1,
+            ops: vec![
+                OpV3::Create {
+                    id: 1,
+                    kind: ViewKindTag::View,
+                    privacy: PrivacyLevel::MaskText,
+                    generation: 1,
+                    test_id_code: None,
+                },
+                OpV3::Create {
+                    id: 2,
+                    kind: ViewKindTag::View,
+                    privacy: PrivacyLevel::MaskText,
+                    generation: 1,
+                    test_id_code: None,
+                },
+                OpV3::Create {
+                    id: 3,
+                    kind: ViewKindTag::View,
+                    privacy: PrivacyLevel::MaskText,
+                    generation: 1,
+                    test_id_code: None,
+                },
+                OpV3::Insert {
+                    parent: 0,
+                    child: 1,
+                    before: None,
+                },
+                OpV3::Insert {
+                    parent: 1,
+                    child: 2,
+                    before: None,
+                },
+                OpV3::Insert {
+                    parent: 2,
+                    child: 3,
+                    before: None,
+                },
+                // Delete node 1 -> orphans 2 (depth 1) and 3 (depth 2)
+                OpV3::Delete { id: 1 },
+                // Remove node 3 -> detaches 3 (depth 1)
+                OpV3::Remove { id: 3 },
+            ],
+            skipped: 0,
+        },
+    };
+    let report = validate_trace_file(
+        &build_v3_file(surfaces.clone(), vec![batch_ok]),
+        ImportLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(report.max_nodes_seen, 4);
+    assert_eq!(report.max_depth_seen, 1);
+
+    // Cycle inside TraceBatch must be caught at batch seq
+    let batch_cycle = EventV3 {
+        base: make_base_event(1, 1, 1),
+        payload: EventPayloadV3::TraceBatch {
+            step_verb: "cycle".to_string(),
+            batch_ordinal: 1,
+            ops: vec![
+                OpV3::Create {
+                    id: 1,
+                    kind: ViewKindTag::View,
+                    privacy: PrivacyLevel::MaskText,
+                    generation: 1,
+                    test_id_code: None,
+                },
+                OpV3::Create {
+                    id: 2,
+                    kind: ViewKindTag::View,
+                    privacy: PrivacyLevel::MaskText,
+                    generation: 1,
+                    test_id_code: None,
+                },
+                OpV3::Insert {
+                    parent: 1,
+                    child: 2,
+                    before: None,
+                },
+                OpV3::Insert {
+                    parent: 2,
+                    child: 1,
+                    before: None,
+                },
+            ],
+            skipped: 0,
+        },
+    };
+    let err = validate_trace_file(
+        &build_v3_file(surfaces, vec![batch_cycle]),
+        ImportLimits::default(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, ValidationError::CycleDetected { surface_id: 1, seq: 1, .. }),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[test]
+fn topology_dangling_parent_materialization_revalidates_subtree() {
+    let surfaces = make_single_surface();
+    let dangling_batch = EventV3 {
+        base: make_base_event(1, 1, 1),
+        payload: EventPayloadV3::TraceBatch {
+            step_verb: "dangling".to_string(),
+            batch_ordinal: 1,
+            ops: vec![
+                OpV3::Insert {
+                    parent: 99,
+                    child: 1,
+                    before: None,
+                },
+                OpV3::Insert {
+                    parent: 1,
+                    child: 2,
+                    before: None,
+                },
+            ],
+            skipped: 0,
+        },
+    };
+
+    // Before node 99 exists, the dangling chain 2 -> 1 -> 99(missing) has depth 3.
+    let report = validate_trace_file(
+        &build_v3_file(surfaces.clone(), vec![dangling_batch.clone()]),
+        ImportLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(report.max_depth_seen, 3);
+
+    // Materializing missing node 99 under root must revalidate its pre-existing subtree:
+    // root(0) <- 99 <- 1 <- 2 is depth 4, not the stale depth 3 left by the dangling walk.
+    let materialized = vec![
+        dangling_batch.clone(),
+        make_register_node(2, 1, 99, Some(0)),
+    ];
+    let report = validate_trace_file(
+        &build_v3_file(surfaces.clone(), materialized.clone()),
+        ImportLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(report.max_depth_seen, 4);
+
+    // The same materialization must overflow when max_tree_depth = 3.
+    let limits = ImportLimits {
+        max_tree_depth: 3,
+        ..ImportLimits::default()
+    };
+    let err = validate_trace_file(&build_v3_file(surfaces.clone(), materialized), limits).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ValidationError::TreeDepthExceeded {
+                depth: 4,
+                limit: 3,
+                seq: 2
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    // Registering the missing parent under its own descendant must be rejected as a cycle.
+    let cyclic = vec![
+        dangling_batch,
+        make_register_node(2, 1, 99, Some(2)),
+    ];
+    let err = validate_trace_file(&build_v3_file(surfaces, cyclic), ImportLimits::default()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ValidationError::CycleDetected {
+                surface_id: 1,
+                id: 99,
+                seq: 2
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[test]
+fn topology_node_count_limit_is_global_for_update_batch_and_keyframe() {
+    use crate::{MirrorNodeV3, SurfaceMirrorState};
+
+    let surfaces = make_single_surface();
+    let limits = ImportLimits {
+        max_nodes: 3,
+        ..ImportLimits::default()
+    };
+
+    let update_parent = |seq: u64, node_id: u32, parent: u32| EventV3 {
+        base: make_base_event(seq, 1, 1),
+        payload: EventPayloadV3::UpdateNode {
+            node_id,
+            generation: 1,
+            parent: Some(Some(parent)),
+            frame: None,
+            style: None,
+            text: None,
+            scroll_content: None,
+            modal: None,
+            privacy: None,
+            pointer_events: None,
+        },
+    };
+
+    // update_node may materialize a previously unknown node; those inserts must count toward
+    // the same global max_nodes budget as register_node.
+    let update_events = vec![
+        make_register_node(1, 1, 1, Some(0)),
+        update_parent(2, 2, 1),
+        update_parent(3, 3, 2),
+    ];
+    let err = validate_trace_file(&build_v3_file(surfaces.clone(), update_events), limits).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ValidationError::NodeCountExceeded {
+                actual: 4,
+                limit: 3,
+                seq: 3
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    // trace_batch insert can also materialize nodes without a create op; enforce the global
+    // budget while the batch is applied rather than only checking per-surface create ops.
+    let batch_events = vec![EventV3 {
+        base: make_base_event(1, 1, 1),
+        payload: EventPayloadV3::TraceBatch {
+            step_verb: "count".to_string(),
+            batch_ordinal: 1,
+            ops: vec![
+                OpV3::Insert {
+                    parent: 0,
+                    child: 1,
+                    before: None,
+                },
+                OpV3::Insert {
+                    parent: 1,
+                    child: 2,
+                    before: None,
+                },
+                OpV3::Insert {
+                    parent: 2,
+                    child: 3,
+                    before: None,
+                },
+            ],
+            skipped: 0,
+        },
+    }];
+    let err = validate_trace_file(&build_v3_file(surfaces.clone(), batch_events), limits).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ValidationError::NodeCountExceeded {
+                actual: 4,
+                limit: 3,
+                seq: 1
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    // Keyframes replace one surface, but the budget remains global across all active surfaces.
+    let make_node = |id: u32, parent: Option<u32>| MirrorNodeV3 {
+        id,
+        generation: 1,
+        kind: ViewKindTag::View,
+        privacy: PrivacyLevel::MaskText,
+        role_code: None,
+        test_id_code: None,
+        parent,
+        children: Vec::new(),
+        frame: [0.0, 0.0, 10.0, 10.0],
+        style: NodeStyle::default(),
+        pointer_events: PointerEventsMode::Auto,
+        text: None,
+        text_masked: false,
+        text_char_len: None,
+        text_style: None,
+        input_state: None,
+        scroll_content: None,
+        scroll_offset: [0.0, 0.0],
+        modal_state: None,
+        placeholder: None,
+        created_seq: 1,
+        last_change_seq: 1,
+    };
+    let mut kf_nodes = BTreeMap::new();
+    kf_nodes.insert(0, make_node(0, None));
+    kf_nodes.insert(10, make_node(10, Some(0)));
+    let keyframe = EventV3 {
+        base: make_base_event(1, 1, 1),
+        payload: EventPayloadV3::Keyframe {
+            state: Box::new(SurfaceMirrorState {
+                surface_id: 1,
+                window_instance: 1,
+                space_id: 1,
+                root: 0,
+                epoch: 1,
+                viewport: ViewportState::default(),
+                nodes: kf_nodes,
+                tree_order: vec![0, 10],
+                native_snapshot: None,
+                last_touch: None,
+                next_gen: 2,
+                corrupted: false,
+            }),
+            through_seq: 1,
+            partial: false,
+            missing_reasons: Vec::new(),
+        },
+    };
+
+    let mut two_surfaces = make_single_surface();
+    two_surfaces.insert(
+        2,
+        SurfaceDescriptor {
+            surface_id: 2,
+            window_instance: 2,
+            space_id: 2,
+            root: 0,
+            kind: SurfaceKind::MainWindow,
+            label_code: "secondary".to_string(),
+            viewport: ViewportState::default(),
+        },
+    );
+    let report = validate_trace_file(
+        &build_v3_file(two_surfaces.clone(), vec![keyframe.clone()]),
+        ImportLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(report.max_nodes_seen, 3);
+
+    let tight_limits = ImportLimits {
+        max_nodes: 2,
+        ..ImportLimits::default()
+    };
+    let err = validate_trace_file(&build_v3_file(two_surfaces, vec![keyframe]), tight_limits).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ValidationError::NodeCountExceeded {
+                actual: 3,
+                limit: 2,
+                seq: 1
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[test]
+fn topology_keyframe_reset_and_validation() {
+    use crate::{MirrorNodeV3, SurfaceMirrorState};
+
+    let surfaces = make_single_surface();
+
+    let make_node = |id: u32, parent: Option<u32>| MirrorNodeV3 {
+        id,
+        generation: 1,
+        kind: ViewKindTag::View,
+        privacy: PrivacyLevel::MaskText,
+        role_code: None,
+        test_id_code: None,
+        parent,
+        children: Vec::new(),
+        frame: [0.0, 0.0, 10.0, 10.0],
+        style: NodeStyle::default(),
+        pointer_events: PointerEventsMode::Auto,
+        text: None,
+        text_masked: false,
+        text_char_len: None,
+        text_style: None,
+        input_state: None,
+        scroll_content: None,
+        scroll_offset: [0.0, 0.0],
+        modal_state: None,
+        placeholder: None,
+        created_seq: 1,
+        last_change_seq: 1,
+    };
+
+    let mut kf_nodes = BTreeMap::new();
+    kf_nodes.insert(0, make_node(0, None));
+    kf_nodes.insert(10, make_node(10, Some(0)));
+    kf_nodes.insert(11, make_node(11, Some(10)));
+    kf_nodes.insert(12, make_node(12, Some(11)));
+    kf_nodes.insert(13, make_node(13, Some(12)));
+
+    let keyframe = EventV3 {
+        base: make_base_event(2, 1, 1),
+        payload: EventPayloadV3::Keyframe {
+            state: Box::new(SurfaceMirrorState {
+                surface_id: 1,
+                window_instance: 1,
+                space_id: 1,
+                root: 0,
+                epoch: 1,
+                viewport: ViewportState::default(),
+                nodes: kf_nodes,
+                tree_order: vec![0, 10, 11, 12, 13],
+                native_snapshot: None,
+                last_touch: None,
+                next_gen: 2,
+                corrupted: false,
+            }),
+            through_seq: 2,
+            partial: false,
+            missing_reasons: Vec::new(),
+        },
+    };
+
+    // Register node 1, then Keyframe replaces topology with 0<-10<-11<-12<-13 (depth 5),
+    // then RegisterNode 14 under 13 -> depth 6!
+    let events = vec![
+        make_register_node(1, 1, 1, Some(0)),
+        keyframe,
+        make_register_node(3, 1, 14, Some(13)),
+    ];
+    let report = validate_trace_file(
+        &build_v3_file(surfaces.clone(), events),
+        ImportLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(report.max_nodes_seen, 6);
+    assert_eq!(report.max_depth_seen, 6);
+
+    // Keyframe with a cycle must be rejected at keyframe seq
+    let mut bad_nodes = BTreeMap::new();
+    bad_nodes.insert(1, make_node(1, Some(2)));
+    bad_nodes.insert(2, make_node(2, Some(1)));
+    let bad_kf = EventV3 {
+        base: make_base_event(1, 1, 1),
+        payload: EventPayloadV3::Keyframe {
+            state: Box::new(SurfaceMirrorState {
+                surface_id: 1,
+                window_instance: 1,
+                space_id: 1,
+                root: 0,
+                epoch: 1,
+                viewport: ViewportState::default(),
+                nodes: bad_nodes,
+                tree_order: vec![1, 2],
+                native_snapshot: None,
+                last_touch: None,
+                next_gen: 2,
+                corrupted: false,
+            }),
+            through_seq: 1,
+            partial: false,
+            missing_reasons: Vec::new(),
+        },
+    };
+    let err =
+        validate_trace_file(&build_v3_file(surfaces, vec![bad_kf]), ImportLimits::default())
+            .unwrap_err();
+    assert!(
+        matches!(err, ValidationError::CycleDetected { surface_id: 1, seq: 1, .. }),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[test]
+fn topology_3000_register_nodes_completes_within_linear_budget() {
+    let surfaces = make_single_surface();
+    let n = 3_000u32;
+    let depth_cap = 64u32;
+    let events: Vec<EventV3> = (1..=n)
+        .map(|i| {
+            let parent = if i == 1 || i % depth_cap == 1 {
+                0
+            } else {
+                i - 1
+            };
+            make_register_node(u64::from(i), 1, i, Some(parent))
+        })
+        .collect();
+    let trace = build_v3_file(surfaces, events);
+
+    let start = std::time::Instant::now();
+    let report = validate_trace_file(&trace, ImportLimits::default()).unwrap();
+    let elapsed = start.elapsed();
+
+    assert_eq!(report.max_nodes_seen, 3_001);
+    assert_eq!(report.max_depth_seen, 65);
+    assert!(
+        elapsed < std::time::Duration::from_millis(500),
+        "3,000 RegisterNode validation exceeded linear budget: {elapsed:?}"
+    );
+}
+
 /// Brute-force reference oracle matching the original full-surface ancestor walk.
 fn oracle_effective_privacy(
     nodes: &BTreeMap<u32, (Option<u32>, PrivacyLevel)>,

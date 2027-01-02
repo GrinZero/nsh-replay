@@ -2536,26 +2536,244 @@ function checkViewport(vp, limit, seq) {
   for (const v of keyboard) checkCoord(v, limit, seq);
 }
 
-function validateTreeStructure(surfaceId, parents, maxDepth, seq) {
-  let maxDepthSeen = 0;
-  for (const id of parents.keys()) {
-    let cursor = id;
-    let depth = 0;
-    const seen = new Set();
-    while (cursor != null) {
-      if (seen.has(cursor)) {
-        throw new Error(`Cycle detected involving node #${cursor} on surface ${surfaceId} at seq ${seq}`);
-      }
-      seen.add(cursor);
-      depth += 1;
+class SurfaceTopology {
+  constructor(epoch, root) {
+    this.epoch = epoch;
+    this.root = root;
+    this.parents = new Map([[root, null]]);
+    this.children = new Map();
+    this.depths = new Map([[root, 1]]);
+  }
+
+  get size() {
+    return this.parents.size;
+  }
+
+  containsNode(id) {
+    return this.parents.has(id);
+  }
+
+  resetForEpoch(epoch) {
+    this.epoch = epoch;
+    this.parents.clear();
+    this.children.clear();
+    this.depths.clear();
+    this.parents.set(this.root, null);
+    this.depths.set(this.root, 1);
+  }
+
+  unlinkChild(parent, child) {
+    const kids = this.children.get(parent);
+    if (kids) {
+      kids.delete(child);
+      if (kids.size === 0) this.children.delete(parent);
+    }
+  }
+
+  linkChild(parent, child) {
+    let kids = this.children.get(parent);
+    if (!kids) {
+      kids = new Set();
+      this.children.set(parent, kids);
+    }
+    kids.add(child);
+  }
+
+  attachOrReparent(surfaceId, nodeId, newParent, maxDepth, seq) {
+    const hadNode = this.parents.has(nodeId);
+    const oldParent = hadNode ? (this.parents.get(nodeId) ?? null) : null;
+    const hasPreexistingChildren = this.children.has(nodeId);
+
+    if (!hadNode && !hasPreexistingChildren) {
+      // Fast path: genuinely new leaf node insertion in O(1).
+      const depth = newParent == null ? 1 : (this.depths.get(newParent) ?? 1) + 1;
       if (depth > maxDepth) {
         throw new Error(`Tree depth exceeded limit (${depth} > ${maxDepth}) at seq ${seq}`);
       }
-      cursor = parents.get(cursor) ?? null;
+      this.parents.set(nodeId, newParent);
+      this.depths.set(nodeId, depth);
+      if (newParent != null) this.linkChild(newParent, nodeId);
+      return { depth, delta: 1 };
     }
-    if (depth > maxDepthSeen) maxDepthSeen = depth;
+
+    if (hadNode && oldParent === newParent) {
+      return { depth: this.depths.get(nodeId) ?? 1, delta: 0 };
+    }
+
+    // Reparenting an existing node — or materializing a previously dangling parent —
+    // can create a cycle through nodes that already reference nodeId as their parent.
+    // Walk ancestors of newParent in O(D) before mutating the topology.
+    if (newParent != null) {
+      let cursor = newParent;
+      let steps = 0;
+      while (cursor != null) {
+        if (cursor === nodeId) {
+          throw new Error(`Cycle detected involving node #${nodeId} on surface ${surfaceId} at seq ${seq}`);
+        }
+        steps += 1;
+        if (steps > maxDepth) break;
+        cursor = this.parents.get(cursor) ?? null;
+      }
+    }
+
+    const newDepth = newParent == null ? 1 : (this.depths.get(newParent) ?? 1) + 1;
+    if (newDepth > maxDepth) {
+      throw new Error(`Tree depth exceeded limit (${newDepth} > ${maxDepth}) at seq ${seq}`);
+    }
+
+    if (hadNode && oldParent != null) this.unlinkChild(oldParent, nodeId);
+    if (newParent != null) this.linkChild(newParent, nodeId);
+    this.parents.set(nodeId, newParent);
+    this.depths.set(nodeId, newDepth);
+
+    let deepest = newDepth;
+    if (this.children.has(nodeId)) {
+      const stack = [[nodeId, newDepth]];
+      while (stack.length > 0) {
+        const [curr, currDepth] = stack.pop();
+        const kids = this.children.get(curr);
+        if (!kids) continue;
+        const childDepth = currDepth + 1;
+        for (const kid of kids) {
+          if (childDepth > maxDepth) {
+            throw new Error(`Tree depth exceeded limit (${childDepth} > ${maxDepth}) at seq ${seq}`);
+          }
+          this.depths.set(kid, childDepth);
+          if (childDepth > deepest) deepest = childDepth;
+          if (this.children.has(kid)) stack.push([kid, childDepth]);
+        }
+      }
+    }
+
+    return { depth: deepest, delta: hadNode ? 0 : 1 };
   }
-  return maxDepthSeen;
+
+  removeNode(nodeId) {
+    const existed = this.parents.has(nodeId);
+    if (existed) {
+      const oldParent = this.parents.get(nodeId) ?? null;
+      this.parents.delete(nodeId);
+      this.depths.delete(nodeId);
+      if (oldParent != null) this.unlinkChild(oldParent, nodeId);
+    }
+
+    const orphans = this.children.get(nodeId);
+    if (orphans) {
+      this.children.delete(nodeId);
+      const stack = [];
+      for (const child of orphans) {
+        if (this.parents.has(child)) {
+          this.parents.set(child, null);
+          this.depths.set(child, 1);
+          if (this.children.has(child)) stack.push([child, 1]);
+        }
+      }
+      while (stack.length > 0) {
+        const [curr, currDepth] = stack.pop();
+        const kids = this.children.get(curr);
+        if (!kids) continue;
+        const childDepth = currDepth + 1;
+        for (const kid of kids) {
+          this.depths.set(kid, childDepth);
+          if (this.children.has(kid)) stack.push([kid, childDepth]);
+        }
+      }
+    }
+
+    return existed;
+  }
+
+  setParentUnchecked(child, newParent) {
+    if (this.parents.has(child)) {
+      const oldParent = this.parents.get(child) ?? null;
+      if (oldParent !== newParent) {
+        if (oldParent != null) this.unlinkChild(oldParent, child);
+        if (newParent != null) this.linkChild(newParent, child);
+        this.parents.set(child, newParent);
+      }
+      return 0;
+    }
+    this.parents.set(child, newParent);
+    if (newParent != null) this.linkChild(newParent, child);
+    return 1;
+  }
+
+  detachUnchecked(id) {
+    if (!this.parents.has(id)) return;
+    const oldParent = this.parents.get(id) ?? null;
+    if (oldParent != null) {
+      this.unlinkChild(oldParent, id);
+      this.parents.set(id, null);
+    }
+  }
+
+  deleteUnchecked(id) {
+    const existed = this.parents.has(id);
+    if (existed) {
+      const oldParent = this.parents.get(id) ?? null;
+      this.parents.delete(id);
+      this.depths.delete(id);
+      if (oldParent != null) this.unlinkChild(oldParent, id);
+    }
+    const orphans = this.children.get(id);
+    if (orphans) {
+      this.children.delete(id);
+      for (const child of orphans) {
+        if (this.parents.has(child)) this.parents.set(child, null);
+      }
+    }
+    return existed;
+  }
+
+  clearForKeyframe() {
+    this.parents.clear();
+    this.children.clear();
+    this.depths.clear();
+  }
+
+  rebuildAndValidateDepths(surfaceId, maxDepth, seq) {
+    this.depths.clear();
+    const path = [];
+    let deepest = 0;
+
+    for (const startId of this.parents.keys()) {
+      if (this.depths.has(startId)) continue;
+      path.length = 0;
+      let cursor = startId;
+      let baseDepth = 0;
+
+      while (cursor != null) {
+        const state = this.depths.get(cursor);
+        if (state !== undefined) {
+          if (state === 0) {
+            throw new Error(`Cycle detected involving node #${cursor} on surface ${surfaceId} at seq ${seq}`);
+          }
+          baseDepth = state;
+          break;
+        }
+        if (this.parents.has(cursor)) {
+          this.depths.set(cursor, 0);
+          path.push(cursor);
+          cursor = this.parents.get(cursor) ?? null;
+        } else {
+          // Dangling parent reference terminates after counting 1 hop.
+          baseDepth = 1;
+          break;
+        }
+      }
+
+      for (let idx = path.length - 1; idx >= 0; idx -= 1) {
+        baseDepth += 1;
+        if (baseDepth > maxDepth) {
+          throw new Error(`Tree depth exceeded limit (${baseDepth} > ${maxDepth}) at seq ${seq}`);
+        }
+        this.depths.set(path[idx], baseDepth);
+        if (baseDepth > deepest) deepest = baseDepth;
+      }
+    }
+
+    return deepest;
+  }
 }
 
 function legacyInsetToV3(raw = [0, 0, 0, 0]) {
@@ -3085,12 +3303,16 @@ function validateTrace(rawTrace, byteLength = null, limits = DEFAULT_IMPORT_LIMI
   }
 
   const surfaceStates = new Map();
+  let totalNodes = 0;
   const surfacesObj = trace.surfaces || {};
   for (const [k, desc] of Object.entries(surfacesObj)) {
     const sid = Number(k);
     checkViewport(desc.viewport, limits.maxCoordAbs, 0);
-    const parents = new Map([[desc.root ?? 0, null]]);
-    surfaceStates.set(sid, { epoch: 0, root: desc.root ?? 0, parents });
+    surfaceStates.set(sid, new SurfaceTopology(0, desc.root ?? 0));
+    totalNodes += 1;
+  }
+  if (totalNodes > limits.maxNodes) {
+    throw new Error(`Node count exceeded limit (${totalNodes} > ${limits.maxNodes}) at seq 0`);
   }
 
   let prevSeq = -1;
@@ -3111,14 +3333,20 @@ function validateTrace(rawTrace, byteLength = null, limits = DEFAULT_IMPORT_LIMI
     const sid = ev.surfaceId ?? 1;
     let st = surfaceStates.get(sid);
     if (!st) {
-      st = { epoch: 0, root: 0, parents: new Map([[0, null]]) };
+      const nextTotal = totalNodes + 1;
+      if (nextTotal > limits.maxNodes) {
+        throw new Error(`Node count exceeded limit (${nextTotal} > ${limits.maxNodes}) at seq ${ev.seq}`);
+      }
+      st = new SurfaceTopology(0, 0);
       surfaceStates.set(sid, st);
+      totalNodes += 1;
+      maxNodesSeen = Math.max(maxNodesSeen, totalNodes);
     }
 
     if ((ev.epoch ?? 1) > st.epoch) {
-      st.epoch = ev.epoch ?? 1;
-      st.parents.clear();
-      st.parents.set(st.root, null);
+      totalNodes -= st.size;
+      st.resetForEpoch(ev.epoch ?? 1);
+      totalNodes += st.size;
     }
 
     const kind = ev.kind;
@@ -3131,28 +3359,52 @@ function validateTrace(rawTrace, byteLength = null, limits = DEFAULT_IMPORT_LIMI
         if (parent === nid) {
           throw new Error(`Cycle detected involving node #${nid} on surface ${sid} at seq ${ev.seq}`);
         }
-        if (!st.parents.has(parent)) {
+        if (!st.containsNode(parent)) {
           throw new Error(
             `Cross-surface or unknown parent #${parent} for child #${nid} on surface ${sid} at seq ${ev.seq}`
           );
         }
       }
-      st.parents.set(nid, parent);
-      const total = [...surfaceStates.values()].reduce((acc, s) => acc + s.parents.size, 0);
-      if (total > limits.maxNodes) {
-        throw new Error(`Node count exceeded limit (${total} > ${limits.maxNodes}) at seq ${ev.seq}`);
+      const isNew = !st.containsNode(nid);
+      const nextTotal = totalNodes + (isNew ? 1 : 0);
+      if (nextTotal > limits.maxNodes) {
+        throw new Error(`Node count exceeded limit (${nextTotal} > ${limits.maxNodes}) at seq ${ev.seq}`);
       }
-      maxNodesSeen = Math.max(maxNodesSeen, total);
-      maxDepthSeen = Math.max(maxDepthSeen, validateTreeStructure(sid, st.parents, limits.maxTreeDepth, ev.seq));
+      const { depth, delta } = st.attachOrReparent(sid, nid, parent, limits.maxTreeDepth, ev.seq);
+      totalNodes += delta;
+      maxNodesSeen = Math.max(maxNodesSeen, totalNodes);
+      maxDepthSeen = Math.max(maxDepthSeen, depth);
     } else if (kind === "update_node") {
       if (Array.isArray(ev.frame)) {
         for (const c of ev.frame) checkCoord(c, limits.maxCoordAbs, ev.seq);
       }
+      if (ev.parent !== undefined) {
+        const nid = ev.node_id ?? ev.nodeId;
+        const newParent = ev.parent ?? null;
+        if (newParent != null) {
+          if (newParent === nid) {
+            throw new Error(`Cycle detected involving node #${nid} on surface ${sid} at seq ${ev.seq}`);
+          }
+          if (!st.containsNode(newParent)) {
+            throw new Error(
+              `Cross-surface or unknown parent #${newParent} for child #${nid} on surface ${sid} at seq ${ev.seq}`
+            );
+          }
+        }
+        const isNew = !st.containsNode(nid);
+        const nextTotal = totalNodes + (isNew ? 1 : 0);
+        if (nextTotal > limits.maxNodes) {
+          throw new Error(`Node count exceeded limit (${nextTotal} > ${limits.maxNodes}) at seq ${ev.seq}`);
+        }
+        const { depth, delta } = st.attachOrReparent(sid, nid, newParent, limits.maxTreeDepth, ev.seq);
+        totalNodes += delta;
+        maxNodesSeen = Math.max(maxNodesSeen, totalNodes);
+        maxDepthSeen = Math.max(maxDepthSeen, depth);
+      }
     } else if (kind === "unregister_node") {
       const nid = ev.node_id ?? ev.nodeId;
-      st.parents.delete(nid);
-      for (const [cid, pid] of st.parents.entries()) {
-        if (pid === nid) st.parents.set(cid, null);
+      if (st.removeNode(nid)) {
+        totalNodes -= 1;
       }
     } else if (kind === "input_state") {
       const redacted = Boolean(ev.redacted);
@@ -3178,17 +3430,36 @@ function validateTrace(rawTrace, byteLength = null, limits = DEFAULT_IMPORT_LIMI
         for (const c of n.frame || [0, 0, 0, 0]) checkCoord(c, limits.maxCoordAbs, ev.seq);
       }
     } else if (kind === "trace_batch") {
+      let topologyChanged = false;
       for (const op of ev.ops || []) {
         if (op.op === "create") {
-          st.parents.set(op.id, null);
-          maxNodesSeen = Math.max(maxNodesSeen, st.parents.size);
+          topologyChanged = true;
+          if (st.containsNode(op.id) && op.id !== st.root) {
+            throw new Error(`Duplicate active node (${sid}, ${op.id}) at seq ${ev.seq}`);
+          }
+          totalNodes += st.setParentUnchecked(op.id, null);
+          if (totalNodes > limits.maxNodes) {
+            throw new Error(`Node count exceeded limit (${totalNodes} > ${limits.maxNodes}) at seq ${ev.seq}`);
+          }
+          maxNodesSeen = Math.max(maxNodesSeen, totalNodes);
         } else if (op.op === "insert") {
+          topologyChanged = true;
           if (op.parent === op.child) {
             throw new Error(`Cycle detected involving node #${op.child} on surface ${sid} at seq ${ev.seq}`);
           }
-          st.parents.set(op.child, op.parent);
+          totalNodes += st.setParentUnchecked(op.child, op.parent);
+          if (totalNodes > limits.maxNodes) {
+            throw new Error(`Node count exceeded limit (${totalNodes} > ${limits.maxNodes}) at seq ${ev.seq}`);
+          }
+          maxNodesSeen = Math.max(maxNodesSeen, totalNodes);
+        } else if (op.op === "remove") {
+          topologyChanged = true;
+          st.detachUnchecked(op.id);
         } else if (op.op === "delete") {
-          st.parents.delete(op.id);
+          topologyChanged = true;
+          if (st.deleteUnchecked(op.id)) {
+            totalNodes -= 1;
+          }
         } else if (op.op === "frame") {
           for (const c of [op.x, op.y, op.w, op.h]) checkCoord(c, limits.maxCoordAbs, ev.seq);
         } else if (op.op === "input") {
@@ -3198,21 +3469,33 @@ function validateTrace(rawTrace, byteLength = null, limits = DEFAULT_IMPORT_LIMI
           }
         }
       }
-      maxDepthSeen = Math.max(maxDepthSeen, validateTreeStructure(sid, st.parents, limits.maxTreeDepth, ev.seq));
+      if (topologyChanged) {
+        maxDepthSeen = Math.max(maxDepthSeen, st.rebuildAndValidateDepths(sid, limits.maxTreeDepth, ev.seq));
+      }
     } else if (kind === "keyframe") {
       const state = ev.state;
+      const entries = Object.entries(state.nodes || {});
+      if (entries.length > limits.maxNodes) {
+        throw new Error(`Node count exceeded limit (${entries.length} > ${limits.maxNodes}) at seq ${ev.seq}`);
+      }
       checkViewport(state.viewport, limits.maxCoordAbs, ev.seq);
-      st.parents.clear();
-      for (const [nk, n] of Object.entries(state.nodes || {})) {
+      const prevLen = st.size;
+      st.clearForKeyframe();
+      for (const [nk, n] of entries) {
         const nid = Number(nk);
         for (const c of n.frame || [0, 0, 0, 0]) checkCoord(c, limits.maxCoordAbs, ev.seq);
         if (n.inputState && (n.inputState.redacted || n.inputState.secure || n.inputState.imeComposing) && n.inputState.charLen != null) {
           throw new Error(`Keyframe leaked sensitive input charLen at seq ${ev.seq}`);
         }
-        st.parents.set(nid, n.parent ?? null);
+        st.setParentUnchecked(nid, n.parent ?? null);
       }
-      maxNodesSeen = Math.max(maxNodesSeen, st.parents.size);
-      maxDepthSeen = Math.max(maxDepthSeen, validateTreeStructure(sid, st.parents, limits.maxTreeDepth, ev.seq));
+      const nextTotal = totalNodes - prevLen + st.size;
+      if (nextTotal > limits.maxNodes) {
+        throw new Error(`Node count exceeded limit (${nextTotal} > ${limits.maxNodes}) at seq ${ev.seq}`);
+      }
+      totalNodes = nextTotal;
+      maxNodesSeen = Math.max(maxNodesSeen, totalNodes);
+      maxDepthSeen = Math.max(maxDepthSeen, st.rebuildAndValidateDepths(state.surfaceId ?? sid, limits.maxTreeDepth, ev.seq));
     } else if (kind === "gap") {
       gapCount += 1;
     }

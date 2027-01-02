@@ -3720,6 +3720,7 @@ class ReplayEngine {
   _buildIndices() {
     this.keyframesBySurface = new Map();
     this.bookmarks = [];
+    this.marks = [];
     this.structuralIndices = [];
     this.gapRanges = [];
     this.requestThreads = new Map();
@@ -3748,6 +3749,19 @@ class ReplayEngine {
         this.structuralIndices.push(i);
       }
       if (ev.kind === "mark") {
+        const dictEntry = this.markDict.get(`${ev.namespace}:${ev.code}`);
+        this.marks.push(
+          Object.freeze({
+            idx: i,
+            seq: ev.seq,
+            tUs,
+            surfaceId: sid,
+            namespace: ev.namespace,
+            code: ev.code,
+            request: ev.request ?? null,
+            label: dictEntry?.label ?? `${ev.namespace}.${ev.code}`,
+          })
+        );
         if (ev.code === "bookmark") {
           this.bookmarks.push({ idx: i, seq: ev.seq, tUs, surfaceId: sid, request: ev.request ?? null });
         }
@@ -3836,6 +3850,24 @@ class ReplayEngine {
     return best >= 0 ? list[best] : null;
   }
 
+  _marksUpTo(clampedIdx) {
+    const marks = this.marks;
+    if (marks.length === 0) return [];
+    let lo = 0;
+    let hi = marks.length - 1;
+    let best = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (marks[mid].idx <= clampedIdx) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return best < 0 ? [] : marks.slice(0, best + 1);
+  }
+
   stateAtIndex(targetIdx, activeSurfaceId = null) {
     const sid = activeSurfaceId != null && this.surfaceDescriptors.has(activeSurfaceId)
       ? activeSurfaceId
@@ -3877,23 +3909,7 @@ class ReplayEngine {
       }
     }
 
-    const activeMarks = [];
-    for (let i = 0; i <= clampedIdx; i += 1) {
-      const e = this.events[i];
-      if (e.kind === "mark") {
-        const dictEntry = this.markDict.get(`${e.namespace}:${e.code}`);
-        activeMarks.push({
-          idx: i,
-          seq: e.seq,
-          tUs: this.eventDisplayUs[i],
-          surfaceId: e.surfaceId ?? 1,
-          namespace: e.namespace,
-          code: e.code,
-          request: e.request ?? null,
-          label: dictEntry?.label ?? `${e.namespace}.${e.code}`,
-        });
-      }
-    }
+    const activeMarks = this._marksUpTo(clampedIdx);
 
     return {
       index: clampedIdx,

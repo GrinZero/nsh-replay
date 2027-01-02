@@ -1265,6 +1265,10 @@ export class ReplayEngine {
     this.keyframesBySurface = new Map();
     this.bookmarks = [];
     this.structuralIndices = [];
+    this.structuralIndicesBySurface = new Map();
+    for (const sid of this.surfaceIds) {
+      this.structuralIndicesBySurface.set(sid, []);
+    }
     this.gapRanges = [];
     this.requestThreads = new Map();
     this.sourcesPresent = new Set(this.trace.coverage?.sourcesPresent || []);
@@ -1290,6 +1294,10 @@ export class ReplayEngine {
         ev.kind === "surface_lifecycle"
       ) {
         this.structuralIndices.push(i);
+        if (!this.structuralIndicesBySurface.has(sid)) {
+          this.structuralIndicesBySurface.set(sid, []);
+        }
+        this.structuralIndicesBySurface.get(sid).push(i);
       }
       if (ev.kind === "mark") {
         if (ev.code === "bookmark") {

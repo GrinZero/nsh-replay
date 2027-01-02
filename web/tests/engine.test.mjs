@@ -249,3 +249,23 @@ test("V3-08: Tree outline, trails, diagnostic summary, and standalone HTML expor
   assert.ok(html.includes("default-src 'none'"));
   assert.ok(!html.includes("CANARY_SUPER_LOOI_PRIVATE_KEY_90210"));
 });
+
+test("V3-09: structuralIndicesBySurface partitions structural events cleanly per surface", () => {
+  const { trace, byteLength } = loadDemoTrace();
+  const engine = new ReplayEngine(trace, byteLength);
+
+  const s1 = engine.structuralIndicesBySurface.get(1);
+  const s2 = engine.structuralIndicesBySurface.get(2);
+  assert.ok(Array.isArray(s1) && s1.length > 0, "Surface #1 must have structural indices");
+  assert.ok(Array.isArray(s2) && s2.length > 0, "Surface #2 must have structural indices");
+
+  for (const idx of s1) {
+    assert.equal(engine.events[idx].surfaceId ?? 1, 1);
+  }
+  for (const idx of s2) {
+    assert.equal(engine.events[idx].surfaceId ?? 1, 2);
+  }
+
+  const merged = [...s1, ...s2].sort((a, b) => a - b);
+  assert.deepEqual(merged, engine.structuralIndices);
+});

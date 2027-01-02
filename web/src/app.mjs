@@ -129,6 +129,9 @@ class ReplayApp {
       btnExportHtml: document.getElementById("btn-export-html"),
       btnCopySummary: document.getElementById("btn-copy-summary"),
       btnTheme: document.getElementById("btn-theme"),
+      btnShortcuts: document.getElementById("btn-shortcuts"),
+      shortcutsPopover: document.getElementById("shortcuts-popover"),
+      btnShortcutsClose: document.getElementById("btn-shortcuts-close"),
       metaStrip: document.getElementById("meta-strip"),
       errorBanner: document.getElementById("error-banner"),
       surfaceSwitcher: document.getElementById("surface-switcher"),
@@ -268,6 +271,25 @@ class ReplayApp {
     this.dom.btnExportHtml.addEventListener("click", () => this.exportStandaloneHtml());
     this.dom.btnCopySummary.addEventListener("click", () => this.copyDiagnosticSummary());
 
+    if (this.dom.btnShortcuts) {
+      this.dom.btnShortcuts.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._toggleShortcutsPopover();
+      });
+    }
+    if (this.dom.btnShortcutsClose) {
+      this.dom.btnShortcutsClose.addEventListener("click", () => this._toggleShortcutsPopover(false));
+    }
+    document.addEventListener("click", (e) => {
+      if (!this.dom.shortcutsPopover || this.dom.shortcutsPopover.hidden) return;
+      if (
+        !this.dom.shortcutsPopover.contains(e.target) &&
+        e.target !== this.dom.btnShortcuts
+      ) {
+        this._toggleShortcutsPopover(false);
+      }
+    });
+
     this.dom.btnZoomOut.addEventListener("click", () => this.setZoom(this.zoom - 0.1));
     this.dom.btnZoomIn.addEventListener("click", () => this.setZoom(this.zoom + 0.1));
     this.dom.btnZoomReset.addEventListener("click", () => this.setZoom(0.72));
@@ -323,14 +345,12 @@ class ReplayApp {
     this.dom.btnNextBatch.addEventListener("click", () => this.stepStructural(1));
     this.dom.btnBookmarkJump.addEventListener("click", () => this.jumpNextBookmark());
 
-    // Timeline scrubbing
+    // Timeline scrubbing (dynamically aligned to .track-lane geometry)
     let scrubbing = false;
     const scrubAt = (clientX) => {
       if (!this.engine) return;
-      const rect = this.dom.tracksWrap.getBoundingClientRect();
-      const laneLeft = rect.left + 96;
-      const laneW = Math.max(1, rect.width - 108);
-      const frac = Math.max(0, Math.min(1, (clientX - laneLeft) / laneW));
+      const { laneLeft, laneWidth } = this._getTrackLaneMetrics();
+      const frac = Math.max(0, Math.min(1, (clientX - laneLeft) / Math.max(1, laneWidth)));
       const targetUs = this.engine.startUs + frac * this.engine.durationUs;
       this.seekToIndex(this.engine.indexAtTime(targetUs));
     };
@@ -346,6 +366,130 @@ class ReplayApp {
     window.addEventListener("pointerup", () => {
       scrubbing = false;
     });
+
+    const syncPlayheadGeometry = () => this._updatePlayhead();
+    window.addEventListener("resize", syncPlayheadGeometry);
+    if (typeof ResizeObserver === "function" && this.dom.tracksWrap) {
+      this._tracksResizeObserver = new ResizeObserver(syncPlayheadGeometry);
+      this._tracksResizeObserver.observe(this.dom.tracksWrap);
+    }
+
+    this._bindKeyboardShortcuts();
+  }
+
+  _toggleShortcutsPopover(force = null) {
+    if (!this.dom.shortcutsPopover) return;
+    const isCurrentlyOpen = !this.dom.shortcutsPopover.hidden;
+    const nextOpen = force != null ? Boolean(force) : !isCurrentlyOpen;
+    this.dom.shortcutsPopover.hidden = !nextOpen;
+    if (this.dom.btnShortcuts) {
+      this.dom.btnShortcuts.setAttribute("aria-expanded", String(nextOpen));
+      this.dom.btnShortcuts.classList.toggle("btn-active", nextOpen);
+    }
+  }
+
+  _isEditableTarget(target) {
+    if (!target || typeof target !== "object") return false;
+    const tag = String(target.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+    if (target.isContentEditable) return true;
+    if (typeof target.closest === "function") {
+      return Boolean(target.closest("input, textarea, select, [contenteditable='true'], [contenteditable='']"));
+    }
+    return false;
+  }
+
+  _bindKeyboardShortcuts() {
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && this.dom.shortcutsPopover && !this.dom.shortcutsPopover.hidden) {
+        e.preventDefault();
+        this._toggleShortcutsPopover(false);
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (this._isEditableTarget(e.target)) return;
+
+      if (e.key === "?" || (e.key === "/" && e.shiftKey)) {
+        e.preventDefault();
+        this._toggleShortcutsPopover();
+        return;
+      }
+
+      if (!this.engine) return;
+
+      if (e.code === "Space" || e.key === " ") {
+        e.preventDefault();
+        if (this.playing) this.stopPlayback();
+        else this.startPlayback();
+        return;
+      }
+
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        this.stepStructural(-1, { global: e.shiftKey });
+        return;
+      }
+
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        this.stepStructural(1, { global: e.shiftKey });
+        return;
+      }
+
+      if (e.key === "," && !e.shiftKey) {
+        e.preventDefault();
+        this.stopPlayback();
+        this.seekToIndex(this.currentIdx - 1);
+        return;
+      }
+
+      if (e.key === "." && !e.shiftKey) {
+        e.preventDefault();
+        this.stopPlayback();
+        this.seekToIndex(this.currentIdx + 1);
+        return;
+      }
+
+      if (e.key === "b" || e.key === "B") {
+        e.preventDefault();
+        this.jumpNextBookmark(e.shiftKey ? -1 : 1);
+        return;
+      }
+
+      if (!e.shiftKey && e.key >= "1" && e.key <= "9") {
+        const idx = Number(e.key) - 1;
+        if (idx < this.engine.surfaceIds.length) {
+          e.preventDefault();
+          this.selectSurface(this.engine.surfaceIds[idx]);
+        }
+        return;
+      }
+
+      if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        this.setZoom(this.zoom + 0.1);
+        return;
+      }
+
+      if (e.key === "-" || e.key === "_") {
+        e.preventDefault();
+        this.setZoom(this.zoom - 0.1);
+        return;
+      }
+
+      if (e.key === "0") {
+        e.preventDefault();
+        this.setZoom(0.72);
+      }
+    });
+  }
+
+  _applyComfortableZoom(surfaceId) {
+    const vp = this.engine?.surfaceDescriptors.get(surfaceId)?.viewport;
+    if (vp && vp.h <= 340) this.zoom = 1.05;
+    else if (vp && vp.w >= 500) this.zoom = 0.68;
+    else this.zoom = 0.72;
   }
 
   _loadEmbeddedDemos() {
@@ -396,18 +540,24 @@ class ReplayApp {
     this.activeSessionKey = key;
     this.engine = entry.engine;
     this.activeFormatMeta = entry.formatMeta;
-    this.activeSurfaceId = this.engine.surfaceIds[0] ?? 1;
     this.selectedNodeId = null;
     this.collapsedNodes.clear();
     this.dom.sessionSelect.value = key;
 
-    // Auto-pick comfortable zoom based on active surface dimensions
-    const vp = this.engine.surfaceDescriptors.get(this.activeSurfaceId)?.viewport;
-    if (vp && vp.h <= 340) this.zoom = 1.05;
-    else if (vp && vp.w >= 500) this.zoom = 0.68;
-    else this.zoom = 0.72;
+    const startIdx = this.engine.defaultStartIndex();
+    this.currentIdx = startIdx >= 0 ? startIdx : 0;
+    const startBookmark = this.engine.bookmarks[0];
+    const startEv = this.engine.events[this.currentIdx];
+    const initialSid =
+      (startBookmark && startBookmark.idx === this.currentIdx ? startBookmark.surfaceId : null) ??
+      startEv?.surfaceId ??
+      this.engine.surfaceIds[0] ??
+      1;
+    this.activeSurfaceId = this.engine.surfaceDescriptors.has(initialSid)
+      ? initialSid
+      : (this.engine.surfaceIds[0] ?? 1);
 
-    this.currentIdx = this.engine.defaultStartIndex();
+    this._applyComfortableZoom(this.activeSurfaceId);
     this.playClockUs = this.engine.eventDisplayUs[this.currentIdx] ?? this.engine.startUs;
     this._renderTracks();
     this._renderAll();
@@ -418,10 +568,8 @@ class ReplayApp {
     this.activeSurfaceId = surfaceId;
     this.selectedNodeId = null;
     this.collapsedNodes.clear();
-    const vp = this.engine.surfaceDescriptors.get(surfaceId)?.viewport;
-    if (vp && vp.h <= 340) this.zoom = 1.05;
-    else if (vp && vp.w >= 500) this.zoom = 0.68;
-    else this.zoom = 0.72;
+    this._applyComfortableZoom(surfaceId);
+    this._syncTrackSurfaceHighlight();
     this._renderAll();
   }
 
@@ -446,43 +594,111 @@ class ReplayApp {
     this._renderInspector();
   }
 
-  seekToIndex(idx) {
+  seekToIndex(idx, options = {}) {
     if (!this.engine || this.engine.events.length === 0) return;
+    const { syncSurface = false, notifySurfaceSwitch = true, targetSurfaceId = null } = options;
     this.currentIdx = Math.max(0, Math.min(idx, this.engine.events.length - 1));
     this.playClockUs = this.engine.eventDisplayUs[this.currentIdx] ?? this.engine.startUs;
+
+    let switchedTo = null;
+    if (syncSurface) {
+      const ev = this.engine.events[this.currentIdx];
+      const nextSid = targetSurfaceId ?? ev?.surfaceId;
+      if (
+        nextSid != null &&
+        nextSid !== this.activeSurfaceId &&
+        this.engine.surfaceDescriptors.has(nextSid)
+      ) {
+        this.activeSurfaceId = nextSid;
+        this.selectedNodeId = null;
+        this.collapsedNodes.clear();
+        this._applyComfortableZoom(nextSid);
+        this._syncTrackSurfaceHighlight();
+        switchedTo = nextSid;
+      }
+    }
+
     this._renderAll();
+    if (switchedTo != null && notifySurfaceSwitch) {
+      const desc = this.engine.surfaceDescriptors.get(switchedTo);
+      this._showToast(`已切换至 Surface #${switchedTo} · ${surfaceKindLabel(desc?.kind)}`);
+    }
   }
 
-  stepStructural(delta) {
+  stepStructural(delta, options = {}) {
     if (!this.engine) return;
     this.stopPlayback();
-    const list = this.engine.structuralIndices;
+    const { global = false } = options;
+    const list = global
+      ? this.engine.structuralIndices
+      : (this.engine.structuralIndicesBySurface?.get(this.activeSurfaceId) || []);
+
     if (list.length === 0) {
-      this.seekToIndex(this.currentIdx + delta);
+      if (global || this.engine.structuralIndices.length === 0) {
+        this.seekToIndex(this.currentIdx + delta, { syncSurface: global, notifySurfaceSwitch: global });
+      } else {
+        this._showToast(`Surface #${this.activeSurfaceId} 无结构帧`);
+      }
       return;
     }
+
+    const seekOpts = { syncSurface: global, notifySurfaceSwitch: global };
     if (delta > 0) {
       const next = list.find((i) => i > this.currentIdx);
-      this.seekToIndex(next != null ? next : this.engine.events.length - 1);
+      if (next != null) {
+        this.seekToIndex(next, seekOpts);
+      } else {
+        const last = list[list.length - 1];
+        if (this.currentIdx !== last) this.seekToIndex(last, seekOpts);
+      }
     } else {
-      let prev = 0;
+      let prev = null;
       for (const i of list) {
         if (i < this.currentIdx) prev = i;
         else break;
       }
-      this.seekToIndex(prev);
+      if (prev != null) {
+        this.seekToIndex(prev, seekOpts);
+      } else {
+        const first = list[0];
+        if (this.currentIdx !== first) this.seekToIndex(first, seekOpts);
+      }
     }
   }
 
-  jumpNextBookmark() {
+  jumpNextBookmark(delta = 1) {
     if (!this.engine || this.engine.bookmarks.length === 0) {
       this._showToast("当前会话无问题标记");
       return;
     }
     this.stopPlayback();
-    const next = this.engine.bookmarks.find((b) => b.idx > this.currentIdx) || this.engine.bookmarks[0];
-    this.seekToIndex(next.idx);
-    this._showToast(`已定位至问题标记 (${formatSec(next.tUs, this.engine.startUs)})`);
+    const bookmarks = this.engine.bookmarks;
+    let target = null;
+    if (delta >= 0) {
+      target = bookmarks.find((b) => b.idx > this.currentIdx) || bookmarks[0];
+    } else {
+      for (let i = bookmarks.length - 1; i >= 0; i -= 1) {
+        if (bookmarks[i].idx < this.currentIdx) {
+          target = bookmarks[i];
+          break;
+        }
+      }
+      if (!target) target = bookmarks[bookmarks.length - 1];
+    }
+
+    const prevSid = this.activeSurfaceId;
+    const targetSid =
+      target.surfaceId != null && this.engine.surfaceDescriptors.has(target.surfaceId)
+        ? target.surfaceId
+        : null;
+    this.seekToIndex(target.idx, {
+      syncSurface: true,
+      notifySurfaceSwitch: false,
+      targetSurfaceId: targetSid,
+    });
+    const switchedNote =
+      this.activeSurfaceId !== prevSid ? ` · 已切换至 Surface #${this.activeSurfaceId}` : "";
+    this._showToast(`已定位至问题标记 (${formatSec(target.tUs, this.engine.startUs)})${switchedNote}`);
   }
 
   startPlayback() {
@@ -640,13 +856,16 @@ class ReplayApp {
       return;
     }
     this.dom.surfaceSwitcher.style.display = "flex";
-    for (const sid of this.engine.surfaceIds) {
+    this.engine.surfaceIds.forEach((sid, idx) => {
       const desc = this.engine.surfaceDescriptors.get(sid);
       const btn = el("button", `surface-tab${sid === this.activeSurfaceId ? " is-active" : ""}`);
       btn.type = "button";
       btn.setAttribute("role", "tab");
       btn.setAttribute("aria-selected", String(sid === this.activeSurfaceId));
       btn.dataset.surfaceId = String(sid);
+      if (idx < 9) {
+        btn.title = `快捷键 ${idx + 1} · 切换至 Surface #${sid}`;
+      }
       btn.appendChild(
         el("span", "", `Surface #${sid} · ${surfaceKindLabel(desc?.kind)} (${desc?.labelCode || "window"})`)
       );
@@ -659,7 +878,7 @@ class ReplayApp {
       );
       btn.addEventListener("click", () => this.selectSurface(sid));
       this.dom.surfaceSwitcher.appendChild(btn);
-    }
+    });
   }
 
   _renderInteractionOverlay(screen, vp, layout) {
@@ -1415,6 +1634,42 @@ class ReplayApp {
     }
   }
 
+  _getTrackLaneMetrics() {
+    const wrapRect = this.dom.tracksWrap.getBoundingClientRect();
+    const laneEl = this.dom.trackCommit || this.dom.trackInteraction || this.dom.trackMark;
+    const laneRect = laneEl ? laneEl.getBoundingClientRect() : null;
+    if (laneRect && laneRect.width > 0) {
+      return {
+        offsetLeft: laneRect.left - wrapRect.left,
+        laneLeft: laneRect.left,
+        laneWidth: laneRect.width,
+      };
+    }
+    const fallbackOffset = 100;
+    const fallbackWidth = Math.max(1, wrapRect.width - 116);
+    return {
+      offsetLeft: fallbackOffset,
+      laneLeft: wrapRect.left + fallbackOffset,
+      laneWidth: fallbackWidth,
+    };
+  }
+
+  _syncTrackSurfaceHighlight() {
+    if (!this.dom.tracksWrap) return;
+    const isMultiSurface = Boolean(this.engine && this.engine.surfaceIds.length > 1);
+    const activeSidStr = String(this.activeSurfaceId);
+    const items = this.dom.tracksWrap.querySelectorAll(".track-tick, .track-gap-band");
+    for (const item of items) {
+      if (!isMultiSurface) {
+        item.classList.remove("is-active-surface", "is-other-surface");
+        continue;
+      }
+      const matches = item.dataset.surfaceId === activeSidStr;
+      item.classList.toggle("is-active-surface", matches);
+      item.classList.toggle("is-other-surface", !matches);
+    }
+  }
+
   _renderTracks() {
     clear(this.dom.trackInteraction);
     clear(this.dom.trackCommit);
@@ -1423,6 +1678,29 @@ class ReplayApp {
 
     const dur = Math.max(1, this.engine.durationUs);
     const start = this.engine.startUs;
+
+    for (const gap of this.engine.gapRanges || []) {
+      const startPct = Math.max(0, Math.min(100, ((gap.startUs - start) / dur) * 100));
+      const endPct = Math.max(startPct, Math.min(100, ((gap.endUs - start) / dur) * 100));
+      const widthPct = endPct - startPct;
+      const band = el("div", "track-gap-band");
+      band.dataset.surfaceId = String(gap.surfaceId ?? 1);
+      if (widthPct < 0.5) {
+        band.classList.add("is-point-gap");
+        if (startPct > 98) {
+          band.style.left = "calc(100% - 8px)";
+          band.style.width = "8px";
+        } else {
+          band.style.left = `${startPct}%`;
+          band.style.width = "8px";
+        }
+      } else {
+        band.style.left = `${startPct}%`;
+        band.style.width = `${widthPct}%`;
+      }
+      band.title = `证据缺口 s${gap.surfaceId ?? 1} · seq #${gap.seq} · ${gap.reason || "gap"}${gap.lost != null ? ` (丢失 ${gap.lost})` : ""}`;
+      this.dom.trackCommit.appendChild(band);
+    }
 
     this.engine.events.forEach((ev, idx) => {
       const pct = Math.max(0, Math.min(100, ((this.engine.eventDisplayUs[idx] - start) / dur) * 100));
@@ -1441,34 +1719,53 @@ class ReplayApp {
         lane = this.dom.trackCommit;
         cls += ev.source === "native_probe_l2" ? " tick-applied" : " tick-commit";
       }
+      const sid = ev.surfaceId ?? 1;
       const tick = el("div", cls);
+      tick.dataset.surfaceId = String(sid);
       tick.style.left = `${pct}%`;
-      tick.title = `#${ev.seq} s${ev.surfaceId} ${ev.kind} (${ev.source})`;
+      tick.title = `#${ev.seq} s${sid} ${ev.kind} (${ev.source})`;
+      tick.addEventListener("pointerdown", (e) => {
+        e.stopPropagation();
+      });
       tick.addEventListener("click", (e) => {
         e.stopPropagation();
-        this.seekToIndex(idx);
+        this.stopPlayback();
+        this.seekToIndex(idx, { syncSurface: true, notifySurfaceSwitch: true });
       });
       lane.appendChild(tick);
     });
+
+    this._syncTrackSurfaceHighlight();
   }
 
   _updatePlayhead() {
     if (!this.engine || this.engine.events.length === 0) {
       this.dom.timeReadout.textContent = "0.00 s / 0.00 s";
       this.dom.timeSub.textContent = "seq #0";
+      this.dom.timeSub.classList.remove("is-cross-surface");
       return;
     }
     const ev = this.engine.events[this.currentIdx];
     const tUs = this.engine.eventDisplayUs[this.currentIdx] ?? this.engine.startUs;
     const pct = Math.max(0, Math.min(100, ((tUs - this.engine.startUs) / this.engine.durationUs) * 100));
-    this.dom.playheadLine.style.left = `calc(96px + (100% - 108px) * ${(pct / 100).toFixed(4)})`;
+    const { offsetLeft, laneWidth } = this._getTrackLaneMetrics();
+    const leftPx = offsetLeft + laneWidth * (pct / 100);
+    this.dom.playheadLine.style.left = `${leftPx.toFixed(2)}px`;
 
     if (this.engine.isOrdinalOnly) {
       this.dom.timeReadout.textContent = `step ${this.currentIdx + 1} / ${this.engine.events.length}`;
     } else {
       this.dom.timeReadout.textContent = `${formatSec(tUs, this.engine.startUs)} / ${formatSec(this.engine.endUs, this.engine.startUs)}`;
     }
-    this.dom.timeSub.textContent = `seq #${ev?.seq ?? 0} · s${this.activeSurfaceId} · ${ev?.kind || ""}`;
+    const evSid = ev?.surfaceId;
+    const isCrossSurface = evSid != null && evSid !== this.activeSurfaceId;
+    this.dom.timeSub.classList.toggle("is-cross-surface", isCrossSurface);
+    if (isCrossSurface) {
+      this.dom.timeSub.textContent = `seq #${ev?.seq ?? 0} · 事件 s${evSid} · 查看 s${this.activeSurfaceId} · ${ev?.kind || ""}`;
+    } else {
+      const displaySid = evSid ?? this.activeSurfaceId;
+      this.dom.timeSub.textContent = `seq #${ev?.seq ?? 0} · s${displaySid} · ${ev?.kind || ""}`;
+    }
   }
 }
 

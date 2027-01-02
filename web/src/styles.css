@@ -1107,6 +1107,11 @@ body {
   color: var(--text-muted);
 }
 
+.time-sub.is-cross-surface {
+  color: var(--amber);
+  font-weight: 600;
+}
+
 .tracks-wrap {
   flex: 1;
   position: relative;
@@ -1146,10 +1151,28 @@ body {
   position: absolute;
   top: 0;
   bottom: 0;
+  border-radius: 3px;
   background-image: var(--gap-stripe);
-  background-color: rgba(100, 116, 139, 0.18);
-  border-left: 1.5px solid var(--text-muted);
+  background-color: rgba(225, 29, 72, 0.16);
+  border-left: 1.5px solid var(--red);
   pointer-events: none;
+  z-index: 1;
+  transition: opacity 120ms ease;
+}
+
+.track-gap-band.is-active-surface {
+  opacity: 0.95;
+  z-index: 2;
+}
+
+.track-gap-band.is-other-surface {
+  opacity: 0.28;
+  border-left-color: var(--text-muted);
+  background-color: rgba(100, 116, 139, 0.12);
+}
+
+.track-gap-band.is-point-gap {
+  min-width: 8px;
 }
 
 .track-dot {
@@ -1227,6 +1250,7 @@ body {
   top: 4px;
   bottom: 6px;
   width: 2px;
+  transform: translateX(-50%);
   background: var(--accent);
   pointer-events: none;
   z-index: 20;
@@ -1516,13 +1540,25 @@ body {
   height: 12px;
   border-radius: 3px;
   cursor: pointer;
-  opacity: 0.9;
-  transition: transform 100ms ease;
+  opacity: 0.92;
+  z-index: 3;
+  transition: transform 100ms ease, opacity 120ms ease;
+}
+
+.track-tick.is-active-surface {
+  opacity: 1;
+  z-index: 4;
+}
+
+.track-tick.is-other-surface {
+  opacity: 0.24;
+  z-index: 2;
 }
 
 .track-tick:hover {
   transform: translate(-50%, -50%) scale(1.25);
-  z-index: 5;
+  opacity: 1;
+  z-index: 6;
 }
 
 .tick-tap {
@@ -1561,4 +1597,77 @@ body {
   background: #e11d48;
   width: 10px;
   height: 16px;
+}
+
+.shortcuts-popover {
+  position: fixed;
+  top: 56px;
+  right: 16px;
+  width: 300px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.22);
+  padding: 10px 12px 12px 12px;
+  z-index: 1300;
+}
+
+.shortcuts-popover[hidden] {
+  display: none;
+}
+
+.shortcuts-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  padding-bottom: 8px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.shortcuts-close {
+  height: 22px;
+  width: 22px;
+  padding: 0;
+  line-height: 1;
+  font-size: 14px;
+}
+
+.shortcuts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.shortcuts-popover kbd {
+  display: inline-block;
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  text-align: center;
+  line-height: 1.4;
 }

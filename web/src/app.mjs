@@ -1322,11 +1322,23 @@ class ReplayApp {
       screen.appendChild(box);
     }
 
+    if (this.selectedNodeId != null) {
+      const selectedItem = layout.byId.get(this.selectedNodeId);
+      if (selectedItem && selectedItem.node.kind !== "root") {
+        const sel = el("div", "selection-overlay-box");
+        sel.style.left = `${selectedItem.rect[0]}px`;
+        sel.style.top = `${selectedItem.rect[1]}px`;
+        sel.style.width = `${selectedItem.rect[2]}px`;
+        sel.style.height = `${selectedItem.rect[3]}px`;
+        screen.appendChild(sel);
+      }
+    }
+
     // Optional clip boxes overlay
     if (this.showClipBoxes) {
       for (const item of sortedItems) {
         if (item.node.kind === "scroll" || item.node.style.overflowHidden) {
-          const cb = el("div", "clip-box-overlay");
+          const cb = el("div", "clip-overlay-box");
           cb.style.left = `${item.rect[0]}px`;
           cb.style.top = `${item.rect[1]}px`;
           cb.style.width = `${item.rect[2]}px`;

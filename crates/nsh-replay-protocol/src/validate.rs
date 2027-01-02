@@ -194,7 +194,8 @@ impl SurfaceTopology {
         }
     }
 
-    /// Inserts a new leaf node in O(1), or reparents an existing node in O(D + subtree).
+    /// Inserts a node in O(1) when it has no known children, or attaches/reparents it in
+    /// O(D + subtree) when it already exists or is referenced as a dangling parent.
     /// Returns `(max_affected_depth, node_count_delta)` where `node_count_delta` is `1` if
     /// `node_id` was newly inserted and `0` if it already existed.
     fn attach_or_reparent(
@@ -205,8 +206,11 @@ impl SurfaceTopology {
         max_depth: usize,
         seq: u64,
     ) -> Result<(usize, isize), ValidationError> {
-        let Some(&old_parent) = self.parents.get(&node_id) else {
-            // Fast path: new leaf node insertion in O(1).
+        let old_parent_entry = self.parents.get(&node_id).copied();
+        let has_preexisting_children = self.children.contains_key(&node_id);
+
+        if old_parent_entry.is_none() && !has_preexisting_children {
+            // Fast path: genuinely new leaf node insertion in O(1).
             let depth = match new_parent {
                 None => 1,
                 Some(pid) => self.depths.get(&pid).copied().unwrap_or(1) + 1,
@@ -224,14 +228,18 @@ impl SurfaceTopology {
                 self.children.entry(pid).or_default().insert(node_id);
             }
             return Ok((depth, 1));
-        };
+        }
 
-        if old_parent == new_parent {
+        if let Some(old_parent) = old_parent_entry
+            && old_parent == new_parent
+        {
             let depth = self.depths.get(&node_id).copied().unwrap_or(1);
             return Ok((depth, 0));
         }
 
-        // Reparenting an existing node: walk ancestors of new_parent in O(D) to detect cycles.
+        // Reparenting an existing node — or materializing a previously dangling parent —
+        // can create a cycle through nodes that already reference `node_id` as their parent.
+        // Walk ancestors of new_parent in O(D) before mutating the topology.
         if let Some(pid) = new_parent {
             let mut cursor = Some(pid);
             let mut steps = 0usize;
@@ -263,7 +271,7 @@ impl SurfaceTopology {
             });
         }
 
-        if let Some(old_pid) = old_parent {
+        if let Some(Some(old_pid)) = old_parent_entry {
             self.unlink_child(old_pid, node_id);
         }
         if let Some(new_pid) = new_parent {
@@ -298,7 +306,8 @@ impl SurfaceTopology {
             }
         }
 
-        Ok((deepest, 0))
+        let delta = if old_parent_entry.is_some() { 0 } else { 1 };
+        Ok((deepest, delta))
     }
 
     /// Removes `node_id` and promotes its direct children to root (`parent = None`)
@@ -590,6 +599,13 @@ pub fn validate_trace_file(
         surface_states.insert(sid, SurfaceTopology::new(0, desc.root));
         total_nodes += 1;
     }
+    if total_nodes > limits.max_nodes {
+        return Err(ValidationError::NodeCountExceeded {
+            actual: total_nodes,
+            limit: limits.max_nodes,
+            seq: 0,
+        });
+    }
 
     let mut prev_seq = 0u64;
     let mut max_nodes_seen = surface_states.len().max(1);
@@ -608,10 +624,22 @@ pub fn validate_trace_file(
         }
         prev_seq = seq;
 
+        let is_new_surface = !surface_states.contains_key(&sid);
+        if is_new_surface {
+            let next_total = total_nodes + 1;
+            if next_total > limits.max_nodes {
+                return Err(ValidationError::NodeCountExceeded {
+                    actual: next_total,
+                    limit: limits.max_nodes,
+                    seq,
+                });
+            }
+        }
         let entry = surface_states.entry(sid).or_insert_with(|| {
             total_nodes += 1;
             SurfaceTopology::new(0, 0)
         });
+        max_nodes_seen = max_nodes_seen.max(total_nodes);
 
         if ev.base.epoch > entry.epoch {
             total_nodes -= entry.len();
@@ -709,6 +737,15 @@ pub fn validate_trace_file(
                             });
                         }
                     }
+                    let is_new = !entry.contains_node(*node_id);
+                    let next_total = total_nodes + usize::from(is_new);
+                    if next_total > limits.max_nodes {
+                        return Err(ValidationError::NodeCountExceeded {
+                            actual: next_total,
+                            limit: limits.max_nodes,
+                            seq,
+                        });
+                    }
                     let (depth, delta) = entry.attach_or_reparent(
                         sid,
                         *node_id,
@@ -717,6 +754,7 @@ pub fn validate_trace_file(
                         seq,
                     )?;
                     total_nodes = (total_nodes as isize + delta) as usize;
+                    max_nodes_seen = max_nodes_seen.max(total_nodes);
                     max_depth_seen = max_depth_seen.max(depth);
                 }
             }
@@ -811,15 +849,14 @@ pub fn validate_trace_file(
                             }
                             let delta = entry.set_parent_unchecked(*id, None);
                             total_nodes = (total_nodes as isize + delta) as usize;
-                            let surface_nodes = entry.len();
-                            if surface_nodes > limits.max_nodes {
+                            if total_nodes > limits.max_nodes {
                                 return Err(ValidationError::NodeCountExceeded {
-                                    actual: surface_nodes,
+                                    actual: total_nodes,
                                     limit: limits.max_nodes,
                                     seq,
                                 });
                             }
-                            max_nodes_seen = max_nodes_seen.max(surface_nodes);
+                            max_nodes_seen = max_nodes_seen.max(total_nodes);
                         }
                         OpV3::Insert { parent, child, .. } => {
                             topology_changed = true;
@@ -832,6 +869,14 @@ pub fn validate_trace_file(
                             }
                             let delta = entry.set_parent_unchecked(*child, Some(*parent));
                             total_nodes = (total_nodes as isize + delta) as usize;
+                            if total_nodes > limits.max_nodes {
+                                return Err(ValidationError::NodeCountExceeded {
+                                    actual: total_nodes,
+                                    limit: limits.max_nodes,
+                                    seq,
+                                });
+                            }
+                            max_nodes_seen = max_nodes_seen.max(total_nodes);
                         }
                         OpV3::Remove { id } => {
                             topology_changed = true;
@@ -911,9 +956,17 @@ pub fn validate_trace_file(
             EventPayloadV3::Keyframe { state, .. } => {
                 let prev_len = entry.len();
                 let d = validate_surface_mirror_state(state, entry, limits, seq)?;
-                total_nodes = total_nodes - prev_len + entry.len();
+                let next_total = total_nodes - prev_len + entry.len();
+                if next_total > limits.max_nodes {
+                    return Err(ValidationError::NodeCountExceeded {
+                        actual: next_total,
+                        limit: limits.max_nodes,
+                        seq,
+                    });
+                }
+                total_nodes = next_total;
                 max_depth_seen = max_depth_seen.max(d);
-                max_nodes_seen = max_nodes_seen.max(entry.len());
+                max_nodes_seen = max_nodes_seen.max(total_nodes);
             }
             EventPayloadV3::Gap { .. } => {
                 gap_count += 1;

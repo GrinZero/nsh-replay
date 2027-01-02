@@ -508,6 +508,117 @@ test("V3-11: Topology parity — unregister_node orphan promotion, trace_batch o
   );
 });
 
+test("V3-13: Topology parity — materializing a dangling parent revalidates depth and cycles", () => {
+  const danglingBatch = {
+    seq: 1,
+    surfaceId: 1,
+    epoch: 1,
+    kind: "trace_batch",
+    ops: [
+      { op: "insert", parent: 99, child: 1 },
+      { op: "insert", parent: 1, child: 2 },
+    ],
+  };
+
+  // Before node 99 exists, dangling chain 2 -> 1 -> 99(missing) has depth 3.
+  const danglingReport = validateTrace(makeSyntheticTrace([danglingBatch])).report;
+  assert.equal(danglingReport.maxDepthSeen, 3);
+
+  // Materializing node 99 under root must revalidate its pre-existing subtree:
+  // root(0) <- 99 <- 1 <- 2 is depth 4, not the stale depth 3 left by the dangling walk.
+  const materializedEvents = [
+    danglingBatch,
+    makeRegisterEvent(2, 99, 0),
+  ];
+  const materializedReport = validateTrace(makeSyntheticTrace(materializedEvents)).report;
+  assert.equal(materializedReport.maxDepthSeen, 4);
+
+  assert.throws(
+    () =>
+      validateTrace(makeSyntheticTrace(materializedEvents), null, {
+        ...DEFAULT_IMPORT_LIMITS,
+        maxTreeDepth: 3,
+      }),
+    /Tree depth exceeded limit \(4 > 3\) at seq 2/
+  );
+
+  // Registering the missing parent under its own descendant must be rejected as a cycle.
+  assert.throws(
+    () =>
+      validateTrace(
+        makeSyntheticTrace([
+          danglingBatch,
+          makeRegisterEvent(2, 99, 2),
+        ])
+      ),
+    /Cycle detected involving node #99 on surface 1 at seq 2/
+  );
+});
+
+test("V3-14: Topology parity — maxNodes is global for update, batch, and keyframe materialization", () => {
+  const tightLimits = { ...DEFAULT_IMPORT_LIMITS, maxNodes: 3 };
+  const updateEvents = [
+    makeRegisterEvent(1, 1, 0),
+    { seq: 2, surfaceId: 1, epoch: 1, kind: "update_node", nodeId: 2, parent: 1 },
+    { seq: 3, surfaceId: 1, epoch: 1, kind: "update_node", nodeId: 3, parent: 2 },
+  ];
+  assert.throws(
+    () => validateTrace(makeSyntheticTrace(updateEvents), null, tightLimits),
+    /Node count exceeded limit \(4 > 3\) at seq 3/
+  );
+
+  const batchEvents = [
+    {
+      seq: 1,
+      surfaceId: 1,
+      epoch: 1,
+      kind: "trace_batch",
+      ops: [
+        { op: "insert", parent: 0, child: 1 },
+        { op: "insert", parent: 1, child: 2 },
+        { op: "insert", parent: 2, child: 3 },
+      ],
+    },
+  ];
+  assert.throws(
+    () => validateTrace(makeSyntheticTrace(batchEvents), null, tightLimits),
+    /Node count exceeded limit \(4 > 3\) at seq 1/
+  );
+
+  const vp = { w: 390, h: 844, insets: { safeArea: [0, 0, 0, 0], keyboard: [0, 0, 0, 0] }, scaleFactor: 1 };
+  const keyframe = {
+    seq: 1,
+    surfaceId: 1,
+    epoch: 1,
+    kind: "keyframe",
+    state: {
+      surfaceId: 1,
+      viewport: vp,
+      nodes: {
+        "0": { parent: null, frame: [0, 0, 390, 844] },
+        "10": { parent: 0, frame: [0, 0, 10, 10] },
+      },
+    },
+  };
+  const multiSurfaceTrace = makeSyntheticTrace([keyframe]);
+  multiSurfaceTrace.surfaces["2"] = {
+    surfaceId: 2,
+    windowInstance: 2,
+    spaceId: 2,
+    root: 0,
+    kind: "main_window",
+    labelCode: "secondary",
+    viewport: vp,
+  };
+
+  const keyframeReport = validateTrace(multiSurfaceTrace).report;
+  assert.equal(keyframeReport.maxNodesSeen, 3);
+  assert.throws(
+    () => validateTrace(multiSurfaceTrace, null, { ...DEFAULT_IMPORT_LIMITS, maxNodes: 2 }),
+    /Node count exceeded limit \(3 > 2\) at seq 1/
+  );
+});
+
 test("V3-12: Performance regression — 3,000 sequential register_node events complete within linear budget", () => {
   const n = 3000;
   const depthCap = 64;

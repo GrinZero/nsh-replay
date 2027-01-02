@@ -84,6 +84,7 @@ function findCachedChromium() {
       }
     }
   }
+  if (fs.existsSync("/usr/bin/google-chrome")) return "/usr/bin/google-chrome";
   return undefined;
 }
 
@@ -152,6 +153,77 @@ async function run() {
   assert.ok(pwdText.includes("REDACTED (no length)"), `Expected REDACTED (no length) on password input, got: ${pwdText}`);
   assert.equal(await page.locator(".surface-tab").count(), 2, "Expected 2 surfaces in Surface Switcher");
 
+  // 1b. Mobile placeholder badge contrast (#ede9fe on dark #0b0e14 screen)
+  const mobileBadge = page.locator(".device-screen:not(.is-desktop) .node-placeholder-badge").first();
+  assert.equal(await mobileBadge.isVisible(), true, "Mobile redacted subtree placeholder badge must be visible");
+  const mobileBadgeColor = await mobileBadge.evaluate((el) => getComputedStyle(el).color);
+  assert.equal(
+    mobileBadgeColor,
+    "rgb(237, 233, 254)",
+    `Expected light lavender (#ede9fe) badge text on dark mobile screen, got: ${mobileBadgeColor}`
+  );
+
+  // 1c. Clip overlay toggle renders styled .clip-overlay-box elements
+  assert.equal(await page.locator(".clip-overlay-box").count(), 0, "Clip overlay should be hidden by default");
+  await page.click("#btn-clip-boxes");
+  await page.waitForTimeout(80);
+  const clipCount = await page.locator(".clip-overlay-box").count();
+  assert.ok(clipCount > 0, `Expected .clip-overlay-box elements after clicking #btn-clip-boxes, got: ${clipCount}`);
+  assert.equal(await page.locator(".clip-box-overlay").count(), 0, "Legacy .clip-box-overlay class must not be used");
+  const clipStyle = await page.locator(".clip-overlay-box").first().evaluate((el) => {
+    const cs = getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    return {
+      position: cs.position,
+      pointerEvents: cs.pointerEvents,
+      zIndex: cs.zIndex,
+      width: rect.width,
+      height: rect.height,
+    };
+  });
+  assert.equal(clipStyle.position, "absolute", "Clip overlay must be absolutely positioned");
+  assert.equal(clipStyle.pointerEvents, "none", "Clip overlay must not intercept pointer events");
+  assert.equal(clipStyle.zIndex, "480", "Clip overlay must use z-index 480");
+  assert.ok(clipStyle.width > 0 && clipStyle.height > 0, "Clip overlay must have non-zero dimensions");
+  await page.click("#btn-clip-boxes");
+  await page.waitForTimeout(60);
+  assert.equal(await page.locator(".clip-overlay-box").count(), 0, "Clip overlay must hide when toggled off");
+
+  // 1d. Selection overlay box renders for selected node and clears when deselected or switching surface
+  assert.equal(await page.locator(".selection-overlay-box").count(), 0, "No selection overlay before selecting a node");
+  await page.click('.node-box[data-node-id="95"]');
+  await page.waitForTimeout(60);
+  const selOverlay = page.locator(".selection-overlay-box");
+  assert.equal(await selOverlay.count(), 1, "Expected exactly 1 .selection-overlay-box after selecting node #95");
+  assert.equal(await selOverlay.isVisible(), true, ".selection-overlay-box must be visible");
+  const selStyle = await selOverlay.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    return {
+      position: cs.position,
+      pointerEvents: cs.pointerEvents,
+      zIndex: cs.zIndex,
+      width: rect.width,
+      height: rect.height,
+    };
+  });
+  assert.equal(selStyle.position, "absolute", "Selection overlay must be absolutely positioned");
+  assert.equal(selStyle.pointerEvents, "none", "Selection overlay must not intercept pointer events");
+  assert.equal(selStyle.zIndex, "680", "Selection overlay must render above child nodes at z-index 680");
+  assert.ok(selStyle.width > 0 && selStyle.height > 0, "Selection overlay must have non-zero dimensions");
+
+  // Selecting root or clearing selection must not render .selection-overlay-box
+  await page.evaluate(() => {
+    window.__nshReplayApp.selectNode(1);
+  });
+  await page.waitForTimeout(40);
+  assert.equal(await page.locator(".selection-overlay-box").count(), 0, "Root node must not render .selection-overlay-box");
+  await page.evaluate(() => {
+    window.__nshReplayApp.selectNode(null);
+  });
+  await page.waitForTimeout(40);
+  assert.equal(await page.locator(".selection-overlay-box").count(), 0, "Clearing selection must remove .selection-overlay-box");
+
   await page.waitForTimeout(100);
   await page.screenshot({
     path: path.join(artifactsDir, "v3-01-light-swallow-keyboard.png"),
@@ -159,8 +231,12 @@ async function run() {
   });
 
   // 2. Switch to Surface #2 (Floating Panel) via Surface Switcher tab!
+  await page.click('.node-box[data-node-id="95"]');
+  await page.waitForTimeout(40);
+  assert.equal(await page.locator(".selection-overlay-box").count(), 1, "Selection overlay active before switching surface");
   await page.click('.surface-tab[data-surface-id="2"]');
   await page.waitForTimeout(100);
+  assert.equal(await page.locator(".selection-overlay-box").count(), 0, "Switching surface must clear .selection-overlay-box");
   const s2BtnText = await page.locator('.node-box[data-node-id="4"]').textContent();
   assert.ok(s2BtnText.includes("Sync Probe"), `Surface #2 node #4 must be isolated Sync Probe, got: ${s2BtnText}`);
   await page.screenshot({
@@ -270,6 +346,11 @@ async function run() {
   assert.equal(await row70.count(), 1, "Offscreen filter must show reply #70");
   await row70.click();
   await page.waitForTimeout(80);
+  assert.equal(
+    await page.locator(".selection-overlay-box").count(),
+    1,
+    "Selecting offscreen/clipped node #70 from Tree Outline must render .selection-overlay-box"
+  );
   await page.screenshot({
     path: path.join(artifactsDir, "v3-04-tree-offscreen.png"),
     fullPage: false,
@@ -319,6 +400,25 @@ async function run() {
     await page.waitForTimeout(120);
     const legMeta = await page.locator("#meta-strip").textContent();
     assert.ok(legMeta.includes("Legacy v2"), `Expected Legacy v2 badge on v2 import, got: ${legMeta}`);
+    const prevIdx = await page.evaluate(() => {
+      const app = window.__nshReplayApp;
+      const prev = app.currentIdx;
+      app.seekToIndex(1);
+      return prev;
+    });
+    await page.waitForTimeout(60);
+    const desktopBadge = page.locator(".device-screen.is-desktop .node-placeholder-badge").first();
+    assert.equal(await desktopBadge.isVisible(), true, "Desktop redacted subtree placeholder badge must be visible");
+    const desktopBadgeColor = await desktopBadge.evaluate((el) => getComputedStyle(el).color);
+    assert.equal(
+      desktopBadgeColor,
+      "rgb(76, 29, 149)",
+      `Expected dark purple (#4c1d95) badge text on light desktop screen, got: ${desktopBadgeColor}`
+    );
+    await page.evaluate((idx) => {
+      window.__nshReplayApp.seekToIndex(idx);
+    }, prevIdx);
+    await page.waitForTimeout(60);
     await page.screenshot({
       path: path.join(artifactsDir, "v3-06-legacy-v2-compat.png"),
       fullPage: false,

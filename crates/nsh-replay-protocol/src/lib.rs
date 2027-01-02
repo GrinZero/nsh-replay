@@ -17,8 +17,9 @@ pub use container::{
 pub use legacy_v2::{TraceFileV2, upgrade_v2_to_v3};
 pub use mirror::MultiSurfaceMirrorReducer;
 pub use privacy::{
-    InputStateBucket, PrivacyLevel, PrivacyPolicy, PrivacyPolicySummary, PrivacyRule,
-    RedactedInput, RedactedText, SpatialPrivacyIndex, redact_pointer_coords, redact_tap_coords,
+    BatchPrivacyNode, InputStateBucket, PrivacyLevel, PrivacyPolicy, PrivacyPolicySummary,
+    PrivacyRule, RedactedInput, RedactedText, SpatialPrivacyIndex, redact_pointer_coords,
+    redact_tap_coords,
 };
 pub use schema::{
     ActivationAction, BaseEventV3, CoverageReport, EventPayloadV3, EventSource, EventV3,

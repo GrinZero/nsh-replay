@@ -1,7 +1,17 @@
-# AGENTS.md
+# Agent Guidelines for `nsh-replay`
 
-Repository verification commands and coding conventions for `GrinZero/nsh-replay`.
-All commands below match `.github/workflows/ci.yml` and `CONTRIBUTING.md`.
+This repository implements the **0-Patch** `nsh-replay` (`v0.0.3`, binary container `format_version = 3`) workspace across Rust crates (`crates/`), the L1 TSX SDK (`packages/nsh-replay/`), and the pure offline single-file HTML player (`web/` -> `nsh-replay.html`).
+All verification commands below match `.github/workflows/ci.yml` and `CONTRIBUTING.md`.
+
+## Git Hooks
+
+Configure the tracked Git hooks once per local clone so `.githooks/pre-commit` automatically checks Rust formatting (when `.rs` files are staged) and personal absolute path hygiene before every commit:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+Do not bypass hooks (`--no-verify`) or weaken CI/hook checks.
 
 ## Local Verification Commands
 
@@ -10,8 +20,15 @@ All commands below match `.github/workflows/ci.yml` and `CONTRIBUTING.md`.
 Run on every change before pushing:
 
 ```sh
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+```
+
+If `cargo fmt --all -- --check` reports formatting drift, fix it with:
+
+```sh
+cargo fmt --all
 ```
 
 ### 2. Windows-Only UIA Feature Checks
@@ -36,7 +53,7 @@ node web/build.mjs && git diff --exit-code nsh-replay.html
 ### 4. Repository Hygiene Check (No Personal Absolute Paths)
 
 ```sh
-if git grep -nE '(/U[s]ers/|/h[o]me/[a-zA-Z0-9._-]+/)' -- ':!.github/workflows/ci.yml'; then
+if git grep -nE '(/U[s]ers/|/h[o]me/[a-zA-Z0-9._-]+/)' -- ':!.github/workflows/ci.yml' ':!.githooks/pre-commit'; then
   echo "ERROR: Personal absolute path detected in tracked files."
   exit 1
 fi
@@ -62,9 +79,10 @@ npm install --no-save --no-package-lock playwright-core
 ./node_modules/.bin/playwright-core install chromium
 ```
 
-## Hard Privacy & Architecture Rules
+## Repository Guardrails
 
-1. **Zero password-length leakage**: Never emit `charLen` (not even `0`) for `secure`, `masked`, `imeComposing`, or `MaskSubtree` inputs.
-2. **Zero host patches**: Never add upstream NSH source patches or `.nsh-vendor` scripts to the repository.
-3. **Zero personal paths**: Never commit personal home-directory absolute paths.
-4. **Zero network requests in `nsh-replay.html`**: Keep `default-src 'none'; connect-src 'none'` intact.
+- **0-Patch architecture**: Never add upstream `longbridge/nsh` source patches or `.nsh-vendor` scripts.
+- **Zero password-length leakage**: Never emit `charLen` (not even `0`) for `secure`, `masked`, `imeComposing`, or `MaskSubtree` inputs.
+- **Zero personal paths**: Never commit local home-directory absolute paths.
+- **Offline player bundle**: Whenever `web/src/` changes, rebuild `nsh-replay.html` via `node web/build.mjs` and keep `default-src 'none'; connect-src 'none'` intact (zero network requests).
+- **Zero extra runtime toolchains**: Keep hooks and CI checks zero-dependency (POSIX `sh`, Rust toolchain, Node.js 22+).

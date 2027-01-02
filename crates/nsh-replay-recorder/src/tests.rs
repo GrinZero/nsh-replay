@@ -89,12 +89,24 @@ fn password_input_differential_test_produces_byte_identical_v3_traces() {
     let bytes_64 =
         run_with_password("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 
-    assert_eq!(bytes_1, bytes_8, "1-char vs 8-char password trace diverged!");
-    assert_eq!(bytes_8, bytes_24, "8-char vs 24-char password trace diverged!");
-    assert_eq!(bytes_24, bytes_64, "24-char vs 64-char password trace diverged!");
+    assert_eq!(
+        bytes_1, bytes_8,
+        "1-char vs 8-char password trace diverged!"
+    );
+    assert_eq!(
+        bytes_8, bytes_24,
+        "8-char vs 24-char password trace diverged!"
+    );
+    assert_eq!(
+        bytes_24, bytes_64,
+        "24-char vs 64-char password trace diverged!"
+    );
 
     let text = String::from_utf8(bytes_64).unwrap();
-    assert!(!text.contains("charLen"), "charLen leaked in serialized trace: {text}");
+    assert!(
+        !text.contains("charLen"),
+        "charLen leaked in serialized trace: {text}"
+    );
 }
 
 #[test]
@@ -132,7 +144,11 @@ fn dynamic_start_stop_emits_initial_keyframe_with_incremented_epoch() {
         TargetResolution::NodeRefExact,
     );
     let snap_off = rec.snapshot().unwrap();
-    assert_eq!(snap_off.events.len(), 0, "disabled recorder must emit zero events");
+    assert_eq!(
+        snap_off.events.len(),
+        0,
+        "disabled recorder must emit zero events"
+    );
 
     // Turn ON mid-session -> epoch increments and immediate Keyframe captures node #10!
     clock.advance_ms(500);
@@ -164,10 +180,14 @@ fn dynamic_start_stop_emits_initial_keyframe_with_incremented_epoch() {
     let trace = rec.finish().unwrap();
     validate_trace_file(&trace, ImportLimits::default()).unwrap();
 
-    let kf_ep2 = trace.events.iter().find(|e| {
-        e.base.epoch == 2 && matches!(e.payload, EventPayloadV3::Keyframe { .. })
-    });
-    assert!(kf_ep2.is_some(), "runtime start must synthesize initial Keyframe");
+    let kf_ep2 = trace
+        .events
+        .iter()
+        .find(|e| e.base.epoch == 2 && matches!(e.payload, EventPayloadV3::Keyframe { .. }));
+    assert!(
+        kf_ep2.is_some(),
+        "runtime start must synthesize initial Keyframe"
+    );
     if let EventPayloadV3::Keyframe { state, .. } = &kf_ep2.unwrap().payload {
         assert!(
             state.nodes.contains_key(&10),
@@ -234,8 +254,20 @@ fn unified_spatial_privacy_index_isolates_surfaces_and_strips_masked_subtree() {
     ));
 
     // Continuous pointer move inside vault #40 must be dropped completely.
-    let kept_move = rec.record_pointer(1, PointerPhase::Move, 118.4, 152.7, Some(NodeRefId { node_id: 41, generation: 1 }));
-    assert!(!kept_move, "continuous pointer inside MaskSubtree must be dropped");
+    let kept_move = rec.record_pointer(
+        1,
+        PointerPhase::Move,
+        118.4,
+        152.7,
+        Some(NodeRefId {
+            node_id: 41,
+            generation: 1,
+        }),
+    );
+    assert!(
+        !kept_move,
+        "continuous pointer inside MaskSubtree must be dropped"
+    );
 
     // Discrete touch inside vault #40 snaps to container center (195, 160) & target #40.
     rec.record_touch(
@@ -271,9 +303,10 @@ fn unified_spatial_privacy_index_isolates_surfaces_and_strips_masked_subtree() {
     assert!(!json.contains("CANARY_SECRET_VAULT_999"));
     assert!(!json.contains("118.4") || json.contains("\"surfaceId\":2"));
 
-    let s1_touch = trace.events.iter().find(|e| {
-        e.base.surface_id == 1 && matches!(e.payload, EventPayloadV3::Touch { .. })
-    });
+    let s1_touch = trace
+        .events
+        .iter()
+        .find(|e| e.base.surface_id == 1 && matches!(e.payload, EventPayloadV3::Touch { .. }));
     if let EventPayloadV3::Touch {
         x,
         y,
@@ -289,9 +322,10 @@ fn unified_spatial_privacy_index_isolates_surfaces_and_strips_masked_subtree() {
         assert!(local.is_none());
     }
 
-    let s2_touch = trace.events.iter().find(|e| {
-        e.base.surface_id == 2 && matches!(e.payload, EventPayloadV3::Touch { .. })
-    });
+    let s2_touch = trace
+        .events
+        .iter()
+        .find(|e| e.base.surface_id == 2 && matches!(e.payload, EventPayloadV3::Touch { .. }));
     if let EventPayloadV3::Touch { masked, x, .. } = &s2_touch.unwrap().payload {
         assert!(!*masked);
         assert!((*x - 118.4).abs() < 0.01);
@@ -389,16 +423,26 @@ fn probe_driver_enforces_epoch_check_and_redacts_secure_children() {
 
     // Matching epoch succeeds and strips child #3 inside secure input #2!
     let (_vp, nodes, partial, _) = driver
-        .capture_redacted_sync(ProbeRequest::for_surface(1, 2, ProbeBudget::default()), || 2)
+        .capture_redacted_sync(
+            ProbeRequest::for_surface(1, 2, ProbeBudget::default()),
+            || 2,
+        )
         .unwrap();
     assert!(!partial);
-    assert_eq!(nodes.len(), 2, "child #3 inside secure input #2 must be stripped");
+    assert_eq!(
+        nodes.len(),
+        2,
+        "child #3 inside secure input #2 must be stripped"
+    );
     assert_eq!(nodes[1].privacy, PrivacyLevel::MaskSubtree);
     assert_eq!(nodes[1].test_id_code.as_deref(), Some("password-input"));
 
     // Stale epoch is rejected cleanly!
     let err = driver
-        .capture_redacted_sync(ProbeRequest::for_surface(1, 2, ProbeBudget::default()), || 3)
+        .capture_redacted_sync(
+            ProbeRequest::for_surface(1, 2, ProbeBudget::default()),
+            || 3,
+        )
         .unwrap_err();
     assert_eq!(
         err,
@@ -451,4 +495,112 @@ fn cross_platform_probe_coordinate_helpers_are_exact() {
         windows::parse_uia_surface_automation_id("nsh-surface:2"),
         Some(2)
     );
+}
+
+#[test]
+fn start_capture_batch_reindex_preserves_privacy_and_register_node_redacts_consistently() {
+    let clock = Arc::new(ManualClock::new(100));
+    let cfg = RecorderConfig {
+        start_active: false,
+        standby_mode: StandbyMode::RegistryReady,
+        ..Default::default()
+    };
+    let rec = SessionRecorderV3::start_with_clock(cfg, clock.clone());
+
+    // Mount child #20 BEFORE its MaskSubtree parent #10 while recording is stopped.
+    rec.register_node(NodeRegistration {
+        own_privacy: Some(PrivacyLevel::SafeStatic),
+        ..simple_node(
+            1,
+            20,
+            Some(10),
+            ViewKindTag::Text,
+            [4.0, 4.0, 100.0, 20.0],
+            None,
+            Some("Send"),
+        )
+    });
+    rec.register_node(NodeRegistration {
+        own_privacy: Some(PrivacyLevel::MaskSubtree),
+        ..simple_node(
+            1,
+            10,
+            Some(0),
+            ViewKindTag::View,
+            [10.0, 20.0, 200.0, 80.0],
+            Some("vault-card"),
+            None,
+        )
+    });
+    // Also mount a SafeStatic node outside the masked subtree with an allowlisted label.
+    rec.register_node(NodeRegistration {
+        own_privacy: Some(PrivacyLevel::SafeStatic),
+        ..simple_node(
+            1,
+            30,
+            Some(0),
+            ViewKindTag::Button,
+            [10.0, 120.0, 80.0, 36.0],
+            Some("send-btn"),
+            Some("Send"),
+        )
+    });
+
+    // start_capture runs batch reindex_for_epoch and emits Keyframe for epoch 2.
+    let ep = rec.start_capture();
+    assert_eq!(ep, 2);
+
+    // Register a new active node with non-allowlisted text to verify single-pass redaction.
+    clock.advance_ms(10);
+    rec.register_node(NodeRegistration {
+        own_privacy: Some(PrivacyLevel::SafeStatic),
+        ..simple_node(
+            1,
+            31,
+            Some(0),
+            ViewKindTag::Text,
+            [10.0, 170.0, 120.0, 24.0],
+            None,
+            Some("Private user message"),
+        )
+    });
+
+    let trace = rec.finish().unwrap();
+    validate_trace_file(&trace, ImportLimits::default()).unwrap();
+
+    let kf = trace
+        .events
+        .iter()
+        .find_map(|ev| match &ev.payload {
+            EventPayloadV3::Keyframe { state, .. } if ev.base.epoch == 2 => Some(state),
+            _ => None,
+        })
+        .expect("epoch 2 keyframe must exist");
+
+    assert!(
+        kf.nodes.contains_key(&10),
+        "MaskSubtree root #10 must be present"
+    );
+    assert!(
+        !kf.nodes.contains_key(&20),
+        "MaskSubtree interior child #20 must be stripped after batch reindex"
+    );
+    assert_eq!(kf.nodes[&10].privacy, PrivacyLevel::MaskSubtree);
+    assert_eq!(kf.nodes[&30].privacy, PrivacyLevel::SafeStatic);
+    assert_eq!(kf.nodes[&30].text.as_deref(), Some("Send"));
+    assert!(!kf.nodes[&30].text_masked);
+
+    let reg31 = trace
+        .events
+        .iter()
+        .find_map(|ev| match &ev.payload {
+            EventPayloadV3::RegisterNode {
+                node_id: 31, text, ..
+            } => text.as_ref(),
+            _ => None,
+        })
+        .expect("active RegisterNode #31 must be emitted");
+    assert_eq!(reg31.display, "[MASKED]");
+    assert!(reg31.masked);
+    assert_eq!(reg31.char_len, None);
 }

@@ -837,6 +837,36 @@ body {
   color: var(--accent);
 }
 
+.tree-badge.tone-red {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.tree-empty {
+  margin-top: 8px;
+  padding: 18px 14px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-strong);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.tree-empty-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.tree-empty-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
 .tree-selected-bar {
   flex-shrink: 0;
   padding: 9px 10px;
@@ -4515,6 +4545,7 @@ class ReplayApp {
     this.treeFilter = "all";
     this.treeQuery = "";
     this.collapsedNodes = new Set();
+    this.treeDom = null;
     this.skipInactive = true;
     this.speed = 1;
     this.playing = false;
@@ -4661,6 +4692,7 @@ class ReplayApp {
       this.engine = null;
       this.activeSessionKey = null;
       this.selectedNodeId = null;
+      this.collapsedNodes.clear();
       this._showError(null);
       this._renderAll();
       this._renderTracks();
@@ -4818,6 +4850,7 @@ class ReplayApp {
     if (!this.engine || !this.engine.surfaceDescriptors.has(surfaceId)) return;
     this.activeSurfaceId = surfaceId;
     this.selectedNodeId = null;
+    this.collapsedNodes.clear();
     const vp = this.engine.surfaceDescriptors.get(surfaceId)?.viewport;
     if (vp && vp.h <= 340) this.zoom = 1.05;
     else if (vp && vp.w >= 500) this.zoom = 0.68;
@@ -4836,6 +4869,7 @@ class ReplayApp {
     this.dom.tabTree.classList.toggle("is-active", tab === "tree");
     this.dom.tabInspector.setAttribute("aria-selected", String(tab === "inspector"));
     this.dom.tabTree.setAttribute("aria-selected", String(tab === "tree"));
+    this.dom.inspectorScroll.classList.toggle("is-tree-mode", tab === "tree");
     this._renderInspector();
   }
 
@@ -5455,17 +5489,25 @@ class ReplayApp {
   }
 
   _renderInspector() {
-    clear(this.dom.inspectorScroll);
-    if (!this.engine) return;
+    const isTreeMode = this.activeInspectorTab === "tree";
+    this.dom.inspectorScroll.classList.toggle("is-tree-mode", isTreeMode);
+    if (!this.engine) {
+      this.treeDom = null;
+      clear(this.dom.inspectorScroll);
+      return;
+    }
 
     const snap = this.engine.stateAtIndex(this.currentIdx, this.activeSurfaceId);
     const layout = computeLayout(snap);
     this.dom.treeCountBadge.textContent = String(layout.items.length);
 
-    if (this.activeInspectorTab === "tree") {
+    if (isTreeMode) {
       this._renderTreeTab(snap, layout);
       return;
     }
+
+    this.treeDom = null;
+    clear(this.dom.inspectorScroll);
 
     const swallow = diagnoseClickSwallow(snap, layout);
     if (swallow) {
@@ -5585,76 +5627,212 @@ class ReplayApp {
     }
   }
 
-  _renderTreeTab(snap, layout) {
-    const controls = el("div", "tree-toolbar");
-    const search = el("input", "tree-search");
-    search.type = "search";
-    search.placeholder = "搜索 #id / testID / 类型...";
-    search.value = this.treeQuery;
-    search.addEventListener("input", () => {
-      this.treeQuery = search.value;
+  _ensureTreeDom() {
+    if (this.treeDom && this.treeDom.controls.parentNode === this.dom.inspectorScroll) {
+      return this.treeDom;
+    }
+
+    clear(this.dom.inspectorScroll);
+
+    const controls = el("div", "tree-controls");
+    const searchWrap = el("div", "tree-search-wrap");
+    const searchInput = el("input", "tree-search-input");
+    searchInput.type = "search";
+    searchInput.placeholder = "搜索 #id / testID / 类型...";
+    searchInput.value = this.treeQuery;
+    searchInput.addEventListener("input", () => {
+      this.treeQuery = searchInput.value;
       this._renderInspector();
     });
-    controls.appendChild(search);
+    searchWrap.appendChild(searchInput);
+    controls.appendChild(searchWrap);
+
+    const filterDefs = [
+      ["all", "全部"],
+      ["offscreen", "视口外"],
+      ["masked", "已遮罩"],
+      ["modal_scroll", "遮罩/滚动"],
+    ];
+    const filterBar = el("div", "tree-filter-bar");
+    const filterButtons = new Map();
+    for (const [key, label] of filterDefs) {
+      const btn = el("button", "filter-pill");
+      btn.type = "button";
+      btn.dataset.treeFilter = key;
+      const labelSpan = el("span", "", label);
+      const countSpan = el("span", "filter-pill-count", "0");
+      btn.appendChild(labelSpan);
+      btn.appendChild(countSpan);
+      btn.addEventListener("click", () => {
+        this.treeFilter = key;
+        this._renderInspector();
+      });
+      filterBar.appendChild(btn);
+      filterButtons.set(key, { btn, countSpan });
+    }
+    controls.appendChild(filterBar);
+
+    const list = el("div", "tree-list");
+    list.id = "tree-outline-list";
+
+    const selectedBar = el("div", "tree-selected-bar");
+    selectedBar.id = "tree-selected-bar";
+    selectedBar.hidden = true;
+    selectedBar.style.display = "none";
+
+    this.dom.inspectorScroll.appendChild(controls);
+    this.dom.inspectorScroll.appendChild(list);
+    this.dom.inspectorScroll.appendChild(selectedBar);
+
+    this.treeDom = {
+      controls,
+      searchInput,
+      filterBar,
+      filterButtons,
+      list,
+      selectedBar,
+    };
+    return this.treeDom;
+  }
+
+  _renderTreeTab(snap, layout) {
+    const treeDom = this._ensureTreeDom();
+
+    if (document.activeElement !== treeDom.searchInput && treeDom.searchInput.value !== this.treeQuery) {
+      treeDom.searchInput.value = this.treeQuery;
+    }
 
     const outline = buildTreeOutline(snap, layout, {
       filter: this.treeFilter,
       query: this.treeQuery,
     });
 
-    const filters = [
-      ["all", `全部 (${outline.counts.all})`],
-      ["offscreen", `视口外 (${outline.counts.offscreen})`],
-      ["masked", `已遮罩 (${outline.counts.masked})`],
-      ["modal_scroll", `遮罩/滚动 (${outline.counts.modal_scroll})`],
-    ];
-    const pillRow = el("div", "tree-filter-pills");
-    for (const [key, label] of filters) {
-      const p = el("button", `filter-pill${this.treeFilter === key ? " is-active" : ""}`, label);
-      p.type = "button";
-      p.dataset.treeFilter = key;
-      p.addEventListener("click", () => {
-        this.treeFilter = key;
+    for (const [key, { btn, countSpan }] of treeDom.filterButtons.entries()) {
+      btn.classList.toggle("is-active", this.treeFilter === key);
+      countSpan.textContent = `(${outline.counts[key] ?? 0})`;
+    }
+
+    const list = treeDom.list;
+    clear(list);
+
+    const isFiltering = this.treeFilter !== "all" || this.treeQuery.trim().length > 0;
+
+    if (outline.rows.length === 0) {
+      const empty = el("div", "tree-empty");
+      empty.appendChild(el("div", "tree-empty-title", "未找到匹配的节点"));
+      empty.appendChild(
+        el(
+          "div",
+          "tree-empty-desc",
+          this.treeQuery.trim()
+            ? `当前搜索词 “${this.treeQuery.trim()}” 与筛选条件下没有可显示的节点。`
+            : "当前筛选条件下没有匹配的节点。"
+        )
+      );
+      const resetBtn = el("button", "btn btn-ghost tree-empty-reset", "重置搜索与筛选");
+      resetBtn.type = "button";
+      resetBtn.addEventListener("click", () => {
+        this.treeQuery = "";
+        this.treeFilter = "all";
+        treeDom.searchInput.value = "";
         this._renderInspector();
       });
-      pillRow.appendChild(p);
-    }
-    controls.appendChild(pillRow);
-    this.dom.inspectorScroll.appendChild(controls);
-
-    const list = el("div", "tree-outline-list");
-    list.id = "tree-outline-list";
-    for (const row of outline.rows) {
-      const item = el("div", `tree-row${this.selectedNodeId === row.id ? " is-selected" : ""}${row.contextOnly ? " is-context" : ""}`);
-      item.dataset.treeNodeId = String(row.id);
-      item.style.paddingLeft = `${8 + row.depth * 14}px`;
-      item.appendChild(el("span", "tree-id", `#${row.id}`));
-      item.appendChild(el("span", "tree-kind", row.testIdCode ? `${row.kind} · ${row.testIdCode}` : row.kind));
-      for (const b of row.badges) {
-        item.appendChild(el("span", `pill pill-${b.tone}`, b.label));
+      empty.appendChild(resetBtn);
+      list.appendChild(empty);
+    } else {
+      const rowById = new Map();
+      for (const r of outline.rows) {
+        rowById.set(r.id, r);
       }
-      item.addEventListener("click", () => {
-        this.selectNode(row.id);
-        if (row.isOffscreen) {
-          this.showOffscreenGhosts = true;
-          this.dom.btnOffscreenGhosts.classList.add("btn-active");
-          this._renderCanvas();
-        }
-      });
-      list.appendChild(item);
-    }
-    this.dom.inspectorScroll.appendChild(list);
 
+      const hasCollapsedAncestor = (row) => {
+        if (isFiltering || this.collapsedNodes.size === 0) return false;
+        let pid = row.parentId;
+        let hops = 0;
+        while (pid != null && hops < 128) {
+          if (this.collapsedNodes.has(pid)) return true;
+          pid = rowById.get(pid)?.parentId ?? null;
+          hops += 1;
+        }
+        return false;
+      };
+
+      for (const row of outline.rows) {
+        if (hasCollapsedAncestor(row)) continue;
+
+        const item = el(
+          "div",
+          `tree-row${this.selectedNodeId === row.id ? " is-selected" : ""}${row.contextOnly ? " is-context-only" : ""}`
+        );
+        item.dataset.treeNodeId = String(row.id);
+        item.style.paddingLeft = `${4 + row.depth * 14}px`;
+
+        const isCollapsed = !isFiltering && this.collapsedNodes.has(row.id);
+        const caret = el("span", `tree-caret${row.hasChildren ? " is-toggle" : ""}`, row.hasChildren ? (isCollapsed ? "▸" : "▾") : "");
+        if (row.hasChildren) {
+          caret.title = isCollapsed ? "展开子节点" : "折叠子节点";
+          caret.setAttribute("aria-label", caret.title);
+          caret.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (this.collapsedNodes.has(row.id)) {
+              this.collapsedNodes.delete(row.id);
+            } else {
+              this.collapsedNodes.add(row.id);
+            }
+            this._renderInspector();
+          });
+        }
+        item.appendChild(caret);
+
+        item.appendChild(el("span", "tree-node-id", `#${row.id}`));
+        item.appendChild(
+          el("span", "tree-node-kind", row.testIdCode ? `${row.kind} · ${row.testIdCode}` : row.kind)
+        );
+        if (row.badges.length > 0) {
+          const badgesWrap = el("span", "tree-badges");
+          for (const b of row.badges) {
+            badgesWrap.appendChild(el("span", `tree-badge tone-${b.tone}`, b.label));
+          }
+          item.appendChild(badgesWrap);
+        }
+
+        item.addEventListener("click", () => {
+          this.selectNode(row.id);
+          if (row.isOffscreen) {
+            this.showOffscreenGhosts = true;
+            this.dom.btnOffscreenGhosts.classList.add("btn-active");
+            this._renderCanvas();
+          }
+        });
+        list.appendChild(item);
+      }
+    }
+
+    const bar = treeDom.selectedBar;
+    clear(bar);
     if (this.selectedNodeId != null) {
-      const bar = el("div", "tree-selected-bar");
-      bar.id = "tree-selected-bar";
-      bar.appendChild(el("span", "", `已选节点 #${this.selectedNodeId}`));
+      bar.hidden = false;
+      bar.style.display = "";
+      const head = el("div", "tree-selected-head");
+      head.appendChild(el("span", "", `已选节点 #${this.selectedNodeId}`));
       const openBtn = el("button", "btn btn-ghost", "查看属性");
       openBtn.id = "btn-tree-open-detail";
       openBtn.type = "button";
       openBtn.addEventListener("click", () => this.setInspectorTab("inspector"));
-      bar.appendChild(openBtn);
-      this.dom.inspectorScroll.appendChild(bar);
+      head.appendChild(openBtn);
+      bar.appendChild(head);
+
+      const selEntry = layout.byId.get(this.selectedNodeId);
+      if (selEntry) {
+        const n = selEntry.node;
+        const metaParts = [n.kind];
+        if (n.testIdCode) metaParts.push(n.testIdCode);
+        metaParts.push(selEntry.visibility);
+        bar.appendChild(el("div", "tree-selected-meta", metaParts.join(" · ")));
+      }
+    } else {
+      bar.hidden = true;
+      bar.style.display = "none";
     }
   }
 

@@ -435,7 +435,7 @@ body {
   padding: 6px;
   text-align: center;
   font-size: 10.5px;
-  color: #4c1d95;
+  color: #ede9fe;
   background: repeating-linear-gradient(
     -45deg,
     rgba(124, 58, 237, 0.12),
@@ -444,6 +444,10 @@ body {
     rgba(124, 58, 237, 0.22) 14px
   );
   border-radius: inherit;
+}
+
+.device-screen.is-desktop .node-placeholder-badge {
+  color: #4c1d95;
 }
 
 .node-input-pill {
@@ -828,6 +832,36 @@ body {
 .tree-badge.tone-accent {
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.tree-badge.tone-red {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.tree-empty {
+  margin-top: 8px;
+  padding: 18px 14px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-strong);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.tree-empty-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.tree-empty-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.45;
 }
 
 .tree-selected-bar {

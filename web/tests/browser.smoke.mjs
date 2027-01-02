@@ -12,23 +12,31 @@ const legacyZstPath = path.join(rootDir, "real-macos-demo.nshrec.zst");
 const artifactsDir = path.join(rootDir, "artifacts");
 
 function findCachedChromium() {
-  const cacheRoot = path.join(os.homedir(), "Library", "Caches", "ms-playwright");
-  if (!fs.existsSync(cacheRoot)) return undefined;
-  const dirs = fs
-    .readdirSync(cacheRoot)
-    .filter((d) => d.startsWith("chromium-"))
-    .sort()
-    .reverse();
-  for (const dir of dirs) {
-    const candidates = [
-      path.join(cacheRoot, dir, "chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
-      path.join(cacheRoot, dir, "chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
-      path.join(cacheRoot, dir, "chrome-mac-arm64", "Chromium.app", "Contents", "MacOS", "Chromium"),
-    ];
-    for (const c of candidates) {
-      if (fs.existsSync(c)) return c;
+  const cacheRoots = [
+    path.join(os.homedir(), "Library", "Caches", "ms-playwright"),
+    path.join(os.homedir(), ".cache", "ms-playwright"),
+  ];
+  for (const cacheRoot of cacheRoots) {
+    if (!fs.existsSync(cacheRoot)) continue;
+    const dirs = fs
+      .readdirSync(cacheRoot)
+      .filter((d) => d.startsWith("chromium-"))
+      .sort()
+      .reverse();
+    for (const dir of dirs) {
+      const candidates = [
+        path.join(cacheRoot, dir, "chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
+        path.join(cacheRoot, dir, "chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
+        path.join(cacheRoot, dir, "chrome-mac-arm64", "Chromium.app", "Contents", "MacOS", "Chromium"),
+        path.join(cacheRoot, dir, "chrome-linux64", "chrome"),
+        path.join(cacheRoot, dir, "chrome-linux", "chrome"),
+      ];
+      for (const c of candidates) {
+        if (fs.existsSync(c)) return c;
+      }
     }
   }
+  if (fs.existsSync("/usr/bin/google-chrome")) return "/usr/bin/google-chrome";
   return undefined;
 }
 
@@ -97,6 +105,77 @@ async function run() {
   assert.ok(pwdText.includes("REDACTED (no length)"), `Expected REDACTED (no length) on password input, got: ${pwdText}`);
   assert.equal(await page.locator(".surface-tab").count(), 2, "Expected 2 surfaces in Surface Switcher");
 
+  // 1b. Mobile placeholder badge contrast (#ede9fe on dark #0b0e14 screen)
+  const mobileBadge = page.locator(".device-screen:not(.is-desktop) .node-placeholder-badge").first();
+  assert.equal(await mobileBadge.isVisible(), true, "Mobile redacted subtree placeholder badge must be visible");
+  const mobileBadgeColor = await mobileBadge.evaluate((el) => getComputedStyle(el).color);
+  assert.equal(
+    mobileBadgeColor,
+    "rgb(237, 233, 254)",
+    `Expected light lavender (#ede9fe) badge text on dark mobile screen, got: ${mobileBadgeColor}`
+  );
+
+  // 1c. Clip overlay toggle renders styled .clip-overlay-box elements
+  assert.equal(await page.locator(".clip-overlay-box").count(), 0, "Clip overlay should be hidden by default");
+  await page.click("#btn-clip-boxes");
+  await page.waitForTimeout(80);
+  const clipCount = await page.locator(".clip-overlay-box").count();
+  assert.ok(clipCount > 0, `Expected .clip-overlay-box elements after clicking #btn-clip-boxes, got: ${clipCount}`);
+  assert.equal(await page.locator(".clip-box-overlay").count(), 0, "Legacy .clip-box-overlay class must not be used");
+  const clipStyle = await page.locator(".clip-overlay-box").first().evaluate((el) => {
+    const cs = getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    return {
+      position: cs.position,
+      pointerEvents: cs.pointerEvents,
+      zIndex: cs.zIndex,
+      width: rect.width,
+      height: rect.height,
+    };
+  });
+  assert.equal(clipStyle.position, "absolute", "Clip overlay must be absolutely positioned");
+  assert.equal(clipStyle.pointerEvents, "none", "Clip overlay must not intercept pointer events");
+  assert.equal(clipStyle.zIndex, "480", "Clip overlay must use z-index 480");
+  assert.ok(clipStyle.width > 0 && clipStyle.height > 0, "Clip overlay must have non-zero dimensions");
+  await page.click("#btn-clip-boxes");
+  await page.waitForTimeout(60);
+  assert.equal(await page.locator(".clip-overlay-box").count(), 0, "Clip overlay must hide when toggled off");
+
+  // 1d. Selection overlay box renders for selected node and clears when deselected or switching surface
+  assert.equal(await page.locator(".selection-overlay-box").count(), 0, "No selection overlay before selecting a node");
+  await page.click('.node-box[data-node-id="95"]');
+  await page.waitForTimeout(60);
+  const selOverlay = page.locator(".selection-overlay-box");
+  assert.equal(await selOverlay.count(), 1, "Expected exactly 1 .selection-overlay-box after selecting node #95");
+  assert.equal(await selOverlay.isVisible(), true, ".selection-overlay-box must be visible");
+  const selStyle = await selOverlay.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    return {
+      position: cs.position,
+      pointerEvents: cs.pointerEvents,
+      zIndex: cs.zIndex,
+      width: rect.width,
+      height: rect.height,
+    };
+  });
+  assert.equal(selStyle.position, "absolute", "Selection overlay must be absolutely positioned");
+  assert.equal(selStyle.pointerEvents, "none", "Selection overlay must not intercept pointer events");
+  assert.equal(selStyle.zIndex, "680", "Selection overlay must render above child nodes at z-index 680");
+  assert.ok(selStyle.width > 0 && selStyle.height > 0, "Selection overlay must have non-zero dimensions");
+
+  // Selecting root or clearing selection must not render .selection-overlay-box
+  await page.evaluate(() => {
+    window.__nshReplayApp.selectNode(1);
+  });
+  await page.waitForTimeout(40);
+  assert.equal(await page.locator(".selection-overlay-box").count(), 0, "Root node must not render .selection-overlay-box");
+  await page.evaluate(() => {
+    window.__nshReplayApp.selectNode(null);
+  });
+  await page.waitForTimeout(40);
+  assert.equal(await page.locator(".selection-overlay-box").count(), 0, "Clearing selection must remove .selection-overlay-box");
+
   await page.waitForTimeout(100);
   await page.screenshot({
     path: path.join(artifactsDir, "v3-01-light-swallow-keyboard.png"),
@@ -104,8 +183,12 @@ async function run() {
   });
 
   // 2. Switch to Surface #2 (Floating Panel) via Surface Switcher tab!
+  await page.click('.node-box[data-node-id="95"]');
+  await page.waitForTimeout(40);
+  assert.equal(await page.locator(".selection-overlay-box").count(), 1, "Selection overlay active before switching surface");
   await page.click('.surface-tab[data-surface-id="2"]');
   await page.waitForTimeout(100);
+  assert.equal(await page.locator(".selection-overlay-box").count(), 0, "Switching surface must clear .selection-overlay-box");
   const s2BtnText = await page.locator('.node-box[data-node-id="4"]').textContent();
   assert.ok(s2BtnText.includes("Sync Probe"), `Surface #2 node #4 must be isolated Sync Probe, got: ${s2BtnText}`);
   await page.screenshot({
@@ -117,15 +200,109 @@ async function run() {
   await page.click('.surface-tab[data-surface-id="1"]');
   await page.waitForTimeout(80);
 
-  // 3. Tree Outline + Offscreen filter + Ghost outline
+  // 3. Tree Outline + Search focus + Collapse toggle + Empty state + Offscreen filter + Ghost outline
   await page.click("#tab-tree");
   await page.waitForSelector("#tree-outline-list");
+  assert.equal(
+    await page.locator("#inspector-scroll").evaluate((el) => el.classList.contains("is-tree-mode")),
+    true,
+    "#inspector-scroll must have .is-tree-mode when Tree tab is active"
+  );
+
+  // 3a. Collapse toggle must hide descendants without changing selected node, then expand back
+  const initialRowCount = await page.locator("#tree-outline-list .tree-row").count();
+  assert.ok(initialRowCount > 1, `Expected multiple tree rows, got ${initialRowCount}`);
+  const selectedBeforeCollapse = await page.evaluate(() => window.__nshReplayApp.selectedNodeId);
+  const firstToggle = page.locator("#tree-outline-list .tree-caret.is-toggle").first();
+  assert.equal(await firstToggle.count(), 1, "Expected at least one collapsible parent caret");
+  await firstToggle.click();
+  await page.waitForTimeout(40);
+  const collapsedRowCount = await page.locator("#tree-outline-list .tree-row").count();
+  assert.ok(
+    collapsedRowCount < initialRowCount,
+    `Collapsing parent must hide descendants (${collapsedRowCount} < ${initialRowCount})`
+  );
+  assert.equal(
+    await page.evaluate(() => window.__nshReplayApp.selectedNodeId),
+    selectedBeforeCollapse,
+    "Clicking collapse caret must not change selectedNodeId"
+  );
+  await page.locator("#tree-outline-list .tree-caret.is-toggle").first().click();
+  await page.waitForTimeout(40);
+  assert.equal(
+    await page.locator("#tree-outline-list .tree-row").count(),
+    initialRowCount,
+    "Expanding parent must restore original tree row count"
+  );
+
+  // 3b. Continuous multi-character typing in .tree-search-input must keep focus and DOM identity
+  const searchInput = page.locator(".tree-search-input");
+  await searchInput.click();
+  await page.evaluate(() => {
+    window.__treeSearchInputRef = document.querySelector(".tree-search-input");
+  });
+  await page.keyboard.type("70", { delay: 15 });
+  await page.waitForTimeout(40);
+  const searchCheck = await page.evaluate(() => {
+    const input = document.querySelector(".tree-search-input");
+    return {
+      sameNode: input === window.__treeSearchInputRef,
+      focused: document.activeElement === input,
+      value: input?.value ?? "",
+    };
+  });
+  assert.equal(searchCheck.sameNode, true, ".tree-search-input DOM node must remain mounted across typing");
+  assert.equal(searchCheck.focused, true, ".tree-search-input must keep focus across multi-character typing");
+  assert.equal(searchCheck.value, "70", "Expected full typed query '70'");
+  assert.equal(
+    await page.locator('.tree-row[data-tree-node-id="70"]').count(),
+    1,
+    "Searching '70' must show node #70"
+  );
+
+  // 3c. Empty state + reset button
+  await page.keyboard.type("_no_match_xyz", { delay: 10 });
+  await page.waitForTimeout(40);
+  const emptyFocusCheck = await page.evaluate(() => ({
+    sameNode: document.querySelector(".tree-search-input") === window.__treeSearchInputRef,
+    focused: document.activeElement === window.__treeSearchInputRef,
+    value: document.querySelector(".tree-search-input")?.value ?? "",
+  }));
+  assert.equal(emptyFocusCheck.sameNode, true, ".tree-search-input must remain mounted when entering empty state");
+  assert.equal(emptyFocusCheck.focused, true, ".tree-search-input must remain focused when entering empty state");
+  assert.equal(emptyFocusCheck.value, "70_no_match_xyz");
+  assert.equal(await page.locator("#tree-outline-list .tree-empty").isVisible(), true, "Empty state panel must be visible");
+  assert.equal(await page.locator("#tree-outline-list .tree-row").count(), 0, "Zero tree rows expected for unmatched query");
+  await page.evaluate(() => {
+    const input = document.querySelector(".tree-search-input");
+    input.focus();
+    document.querySelector("#tree-outline-list .tree-empty button").click();
+  });
+  await page.waitForTimeout(40);
+  assert.equal(await searchInput.inputValue(), "", "Empty-state reset must clear search input");
+  assert.equal(
+    await page.evaluate(() => window.__nshReplayApp.treeFilter),
+    "all",
+    "Empty-state reset must reset treeFilter to 'all'"
+  );
+  assert.equal(
+    await page.locator("#tree-outline-list .tree-row").count(),
+    initialRowCount,
+    "Empty-state reset must restore all tree rows"
+  );
+
+  // 3d. Offscreen filter + Ghost outline
   await page.click('.filter-pill[data-tree-filter="offscreen"]');
   await page.waitForTimeout(80);
   const row70 = page.locator('.tree-row[data-tree-node-id="70"]');
   assert.equal(await row70.count(), 1, "Offscreen filter must show reply #70");
   await row70.click();
   await page.waitForTimeout(80);
+  assert.equal(
+    await page.locator(".selection-overlay-box").count(),
+    1,
+    "Selecting offscreen/clipped node #70 from Tree Outline must render .selection-overlay-box"
+  );
   await page.screenshot({
     path: path.join(artifactsDir, "v3-04-tree-offscreen.png"),
     fullPage: false,
@@ -133,6 +310,11 @@ async function run() {
 
   // 4. Dark mode + Scroll swipe trail frame
   await page.click("#btn-tree-open-detail");
+  assert.equal(
+    await page.locator("#inspector-scroll").evaluate((el) => el.classList.contains("is-tree-mode")),
+    false,
+    "#inspector-scroll must remove .is-tree-mode when returning to Inspector tab"
+  );
   await page.click("#btn-offscreen-ghosts");
   await page.click("#btn-theme");
   await page.evaluate(() => {
@@ -170,6 +352,25 @@ async function run() {
     await page.waitForTimeout(120);
     const legMeta = await page.locator("#meta-strip").textContent();
     assert.ok(legMeta.includes("Legacy v2"), `Expected Legacy v2 badge on v2 import, got: ${legMeta}`);
+    const prevIdx = await page.evaluate(() => {
+      const app = window.__nshReplayApp;
+      const prev = app.currentIdx;
+      app.seekToIndex(1);
+      return prev;
+    });
+    await page.waitForTimeout(60);
+    const desktopBadge = page.locator(".device-screen.is-desktop .node-placeholder-badge").first();
+    assert.equal(await desktopBadge.isVisible(), true, "Desktop redacted subtree placeholder badge must be visible");
+    const desktopBadgeColor = await desktopBadge.evaluate((el) => getComputedStyle(el).color);
+    assert.equal(
+      desktopBadgeColor,
+      "rgb(76, 29, 149)",
+      `Expected dark purple (#4c1d95) badge text on light desktop screen, got: ${desktopBadgeColor}`
+    );
+    await page.evaluate((idx) => {
+      window.__nshReplayApp.seekToIndex(idx);
+    }, prevIdx);
+    await page.waitForTimeout(60);
     await page.screenshot({
       path: path.join(artifactsDir, "v3-06-legacy-v2-compat.png"),
       fullPage: false,

@@ -319,7 +319,15 @@ impl ProbeDriver {
         &self,
         req: ProbeRequest,
         current_epoch_fn: F,
-    ) -> Result<(ViewportState, Vec<NativeProbeNodeSnapshot>, bool, Option<String>), ProbeError>
+    ) -> Result<
+        (
+            ViewportState,
+            Vec<NativeProbeNodeSnapshot>,
+            bool,
+            Option<String>,
+        ),
+        ProbeError,
+    >
     where
         F: Fn() -> u32,
     {
@@ -368,7 +376,12 @@ impl ProbeDriver {
         }
 
         let redacted_nodes = redact_probe_snapshot(&snap, &self.policy);
-        Ok((snap.viewport, redacted_nodes, snap.partial, snap.partial_reason))
+        Ok((
+            snap.viewport,
+            redacted_nodes,
+            snap.partial,
+            snap.partial_reason,
+        ))
     }
 
     /// Spawns a non-blocking background thread to execute the probe request and invoke `on_done`
@@ -383,7 +396,12 @@ impl ProbeDriver {
         E: Fn() -> u32 + Send + 'static,
         C: FnOnce(
                 Result<
-                    (ViewportState, Vec<NativeProbeNodeSnapshot>, bool, Option<String>),
+                    (
+                        ViewportState,
+                        Vec<NativeProbeNodeSnapshot>,
+                        bool,
+                        Option<String>,
+                    ),
                     ProbeError,
                 >,
             ) + Send

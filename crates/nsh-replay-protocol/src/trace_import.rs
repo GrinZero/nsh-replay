@@ -260,9 +260,11 @@ fn find_field_value_start(body: &str, key: &str) -> Option<usize> {
             _ => {}
         }
 
-        if brace_depth <= 1 && i + key_bytes.len() < bytes.len() && &bytes[i..i + key_bytes.len()] == key_bytes {
-            let prev_ok = i == 0
-                || matches!(bytes[i - 1], b' ' | b'{' | b',' | b'(' | b'\t');
+        if brace_depth <= 1
+            && i + key_bytes.len() < bytes.len()
+            && &bytes[i..i + key_bytes.len()] == key_bytes
+        {
+            let prev_ok = i == 0 || matches!(bytes[i - 1], b' ' | b'{' | b',' | b'(' | b'\t');
             let mut j = i + key_bytes.len();
             while j < bytes.len() && bytes[j] == b' ' {
                 j += 1;
@@ -540,22 +542,24 @@ pub fn import_nsh_test_trace(
             } else if let Some(body) = trimmed.strip_prefix("ViewProps") {
                 // Only inspect static allowlisted test_id; never store dynamic labels/values/URLs!
                 if let Some(id) = extract_u32_field(body, "id")
-                    && let Some(raw_tid) = extract_quoted_field(body, "test_id") {
-                        if PrivacyLevel::from_marker(&raw_tid) == Some(PrivacyLevel::MaskSubtree) {
-                            secure_nodes.insert(id);
-                        }
-                        if let Some(allowed) = opts.privacy_policy.allowlist_test_id(Some(&raw_tid))
-                            && !known_nodes.contains(&id) {
-                                known_nodes.insert(id);
-                                ops.push(OpV3::Create {
-                                    id,
-                                    kind: ViewKindTag::View,
-                                    privacy: opts.privacy_policy.resolve_marker(Some(&allowed)),
-                                    generation: 1,
-                                    test_id_code: Some(allowed),
-                                });
-                            }
+                    && let Some(raw_tid) = extract_quoted_field(body, "test_id")
+                {
+                    if PrivacyLevel::from_marker(&raw_tid) == Some(PrivacyLevel::MaskSubtree) {
+                        secure_nodes.insert(id);
                     }
+                    if let Some(allowed) = opts.privacy_policy.allowlist_test_id(Some(&raw_tid))
+                        && !known_nodes.contains(&id)
+                    {
+                        known_nodes.insert(id);
+                        ops.push(OpV3::Create {
+                            id,
+                            kind: ViewKindTag::View,
+                            privacy: opts.privacy_policy.resolve_marker(Some(&allowed)),
+                            generation: 1,
+                            test_id_code: Some(allowed),
+                        });
+                    }
+                }
                 skipped_in_batch += 1;
             } else if let Some(body) = trimmed.strip_prefix("ModalConfig") {
                 if let Some(id) = extract_u32_field(body, "id") {
@@ -672,10 +676,12 @@ pub fn import_nsh_test_trace(
         }
 
         // Real `nsh test --trace` items are indented by exactly 3 spaces.
-        if line.starts_with("   ") && !line.trim().is_empty()
-            && let Some(batch) = current.as_mut() {
-                batch.raw_lines.push(line);
-            }
+        if line.starts_with("   ")
+            && !line.trim().is_empty()
+            && let Some(batch) = current.as_mut()
+        {
+            batch.raw_lines.push(line);
+        }
     }
 
     if let Some(last) = current.take() {

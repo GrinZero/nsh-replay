@@ -198,7 +198,10 @@ mod tests {
 
         // Closing surface 2 does not disturb surface 1
         bridge.clear_surface(2);
-        assert_eq!(bridge.resolve_touch_target(2, 4).1, TargetResolution::Unknown);
+        assert_eq!(
+            bridge.resolve_touch_target(2, 4).1,
+            TargetResolution::Unknown
+        );
         assert_eq!(
             bridge.resolve_touch_target(1, 4).1,
             TargetResolution::NodeRefExact

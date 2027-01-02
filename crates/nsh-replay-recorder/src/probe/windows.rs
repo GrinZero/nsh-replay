@@ -912,8 +912,10 @@ mod imp {
                 let hidden = unsafe { elem.CurrentIsOffscreen() }
                     .map(|b| b.as_bool())
                     .unwrap_or(false);
-                let clips_to_bounds =
-                    matches!(kind, ViewKindTag::Root | ViewKindTag::Scroll | ViewKindTag::Input);
+                let clips_to_bounds = matches!(
+                    kind,
+                    ViewKindTag::Root | ViewKindTag::Scroll | ViewKindTag::Input
+                );
 
                 let local_id = next_local_id;
                 next_local_id += 1;
@@ -1165,8 +1167,7 @@ mod imp {
         } else {
             effective_id
         };
-        let native_local_id =
-            fnv1a32_hit_id(top_hwnd, raw_identifier.as_deref(), ctrl_type, frame);
+        let native_local_id = fnv1a32_hit_id(top_hwnd, raw_identifier.as_deref(), ctrl_type, frame);
 
         // Distinguish modal/floating popup occlusion (`top_hwnd != target_hwnd`) via elevated z_order.
         let z_order = if top_hwnd != target_hwnd {
@@ -1257,11 +1258,17 @@ mod imp {
                 ))
             }
 
-            fn GetPatternProvider(&self, _patternid: UIA_PATTERN_ID) -> windows::core::Result<IUnknown> {
+            fn GetPatternProvider(
+                &self,
+                _patternid: UIA_PATTERN_ID,
+            ) -> windows::core::Result<IUnknown> {
                 Err(Error::empty())
             }
 
-            fn GetPropertyValue(&self, propertyid: UIA_PROPERTY_ID) -> windows::core::Result<VARIANT> {
+            fn GetPropertyValue(
+                &self,
+                propertyid: UIA_PROPERTY_ID,
+            ) -> windows::core::Result<VARIANT> {
                 if propertyid == UIA_AutomationIdPropertyId {
                     Ok(VARIANT::from(BSTR::from(self.automation_id.as_str())))
                 } else {
@@ -1292,7 +1299,8 @@ mod imp {
             lparam: LPARAM,
         ) -> LRESULT {
             if msg == WM_GETOBJECT && lparam.0 as i32 == UiaRootObjectId {
-                let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const TopWindowUserData;
+                let ptr =
+                    unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const TopWindowUserData;
                 if !ptr.is_null() {
                     let data = unsafe { &*ptr };
                     data.getobject_count.fetch_add(1, Ordering::SeqCst);
@@ -1311,8 +1319,8 @@ mod imp {
                 let _ = unsafe { DestroyWindow(hwnd) };
                 return LRESULT(0);
             } else if msg == WM_DESTROY {
-                let ptr = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) }
-                    as *mut TopWindowUserData;
+                let ptr =
+                    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *mut TopWindowUserData;
                 if !ptr.is_null() {
                     unsafe { drop(Box::from_raw(ptr)) };
                 }
@@ -1490,7 +1498,11 @@ mod imp {
                                     Default::default(),
                                     PCWSTR(btn_cls.as_ptr()),
                                     PCWSTR(btn_txt.as_ptr()),
-                                    WS_CHILD | WS_VISIBLE | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(BS_PUSHBUTTON as u32),
+                                    WS_CHILD
+                                        | WS_VISIBLE
+                                        | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(
+                                            BS_PUSHBUTTON as u32,
+                                        ),
                                     20,
                                     20,
                                     120,
@@ -1593,7 +1605,9 @@ mod imp {
                                 )
                             }
                             .expect("CreateWindowExW secret inner child");
-                            unsafe { attach_child_automation_id(secret_inner, "secret-inner-child") };
+                            unsafe {
+                                attach_child_automation_id(secret_inner, "secret-inner-child")
+                            };
                         }
 
                         let _ = unsafe {
@@ -1836,11 +1850,9 @@ mod imp {
                 .expect("vault-card container must be present");
             assert!(vault.is_secure_input);
             assert!(
-                snap1
-                    .nodes
-                    .iter()
-                    .all(|n| n.raw_identifier.as_deref() != Some("secret-inner-child")
-                        && n.parent_native_id != Some(vault.native_local_id)),
+                snap1.nodes.iter().all(|n| n.raw_identifier.as_deref()
+                    != Some("secret-inner-child")
+                    && n.parent_native_id != Some(vault.native_local_id)),
                 "children inside sensitive/secure subtree must be skipped at probe boundary"
             );
 
@@ -1880,14 +1892,20 @@ mod imp {
             let err3 = probe
                 .request_snapshot(ProbeRequest::for_surface(3, 1, ProbeBudget::default()))
                 .unwrap_err();
-            assert_eq!(err3, ProbeError::SurfaceNotFound("nsh-surface:3".to_string()));
+            assert_eq!(
+                err3,
+                ProbeError::SurfaceNotFound("nsh-surface:3".to_string())
+            );
 
             // Drop probe & verify zero retained COM clients, zero workers, zero idle WM_GETOBJECT
             // activity, and no change to session-wide UiaClientsAreListening() baseline.
             assert_eq!(probe.active_uia_client_count(), 0);
             assert_eq!(probe.active_worker_count(), 0);
             let getobj_after_probe = win1.getobject_count();
-            assert!(getobj_after_probe > 0, "real WM_GETOBJECT must have served snapshot");
+            assert!(
+                getobj_after_probe > 0,
+                "real WM_GETOBJECT must have served snapshot"
+            );
             drop(probe);
 
             // Mutate real Win32 control while probe is gone: zero new probe listeners exist.
@@ -2172,9 +2190,8 @@ mod imp {
                 initial_password: "pw".to_string(),
                 minimized: false,
             });
-            let probe = Arc::new(
-                WindowsUiaProbe::new().with_window_classes([win.class_name.as_str()]),
-            );
+            let probe =
+                Arc::new(WindowsUiaProbe::new().with_window_classes([win.class_name.as_str()]));
             let driver = ProbeDriver::new(probe, PrivacyPolicy::default());
 
             // 100 rapid sequential snapshots while UI thread handles real Win32 updates.
@@ -2182,10 +2199,7 @@ mod imp {
                 if i % 10 == 0 && win.button_raw != 0 {
                     let txt = to_wide(if i % 20 == 0 { "Send" } else { "OK" });
                     let _ = unsafe {
-                        SetWindowTextW(
-                            HWND(win.button_raw as *mut c_void),
-                            PCWSTR(txt.as_ptr()),
-                        )
+                        SetWindowTextW(HWND(win.button_raw as *mut c_void), PCWSTR(txt.as_ptr()))
                     };
                 }
                 let (_vp, nodes, partial, _) = driver
@@ -2195,7 +2209,11 @@ mod imp {
                     )
                     .expect("rapid sequential snapshot must not deadlock");
                 assert!(!partial);
-                assert!(nodes.iter().any(|n| n.test_id_code.as_deref() == Some("send-btn")));
+                assert!(
+                    nodes
+                        .iter()
+                        .any(|n| n.test_id_code.as_deref() == Some("send-btn"))
+                );
                 assert!(
                     nodes
                         .iter()
@@ -2236,9 +2254,8 @@ mod cross_platform_tests {
     use super::{
         UIA_CONTROL_TYPE_BUTTON, UIA_CONTROL_TYPE_DOCUMENT, UIA_CONTROL_TYPE_EDIT,
         UIA_CONTROL_TYPE_LIST, UIA_CONTROL_TYPE_TEXT, UIA_CONTROL_TYPE_WINDOW,
-        classify_uia_control_type, is_sensitive_automation_id,
-        logical_point_to_physical_screen_px, parse_uia_surface_automation_id,
-        physical_px_rect_to_logical_points,
+        classify_uia_control_type, is_sensitive_automation_id, logical_point_to_physical_screen_px,
+        parse_uia_surface_automation_id, physical_px_rect_to_logical_points,
     };
 
     #[test]
@@ -2321,7 +2338,10 @@ mod cross_platform_tests {
         assert!(!is_sensitive_automation_id(None));
 
         assert_eq!(parse_uia_surface_automation_id("nsh-surface:1"), Some(1));
-        assert_eq!(parse_uia_surface_automation_id(" nsh-surface:42 "), Some(42));
+        assert_eq!(
+            parse_uia_surface_automation_id(" nsh-surface:42 "),
+            Some(42)
+        );
         assert_eq!(parse_uia_surface_automation_id("nsh-surface:abc"), None);
     }
 }

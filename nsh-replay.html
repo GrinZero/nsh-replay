@@ -442,7 +442,7 @@ body {
   padding: 6px;
   text-align: center;
   font-size: 10.5px;
-  color: #4c1d95;
+  color: #ede9fe;
   background: repeating-linear-gradient(
     -45deg,
     rgba(124, 58, 237, 0.12),
@@ -451,6 +451,10 @@ body {
     rgba(124, 58, 237, 0.22) 14px
   );
   border-radius: inherit;
+}
+
+.device-screen.is-desktop .node-placeholder-badge {
+  color: #4c1d95;
 }
 
 .node-input-pill {
@@ -835,6 +839,36 @@ body {
 .tree-badge.tone-accent {
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.tree-badge.tone-red {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.tree-empty {
+  margin-top: 8px;
+  padding: 18px 14px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-strong);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.tree-empty-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.tree-empty-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.45;
 }
 
 .tree-selected-bar {
@@ -2502,26 +2536,244 @@ function checkViewport(vp, limit, seq) {
   for (const v of keyboard) checkCoord(v, limit, seq);
 }
 
-function validateTreeStructure(surfaceId, parents, maxDepth, seq) {
-  let maxDepthSeen = 0;
-  for (const id of parents.keys()) {
-    let cursor = id;
-    let depth = 0;
-    const seen = new Set();
-    while (cursor != null) {
-      if (seen.has(cursor)) {
-        throw new Error(`Cycle detected involving node #${cursor} on surface ${surfaceId} at seq ${seq}`);
-      }
-      seen.add(cursor);
-      depth += 1;
+class SurfaceTopology {
+  constructor(epoch, root) {
+    this.epoch = epoch;
+    this.root = root;
+    this.parents = new Map([[root, null]]);
+    this.children = new Map();
+    this.depths = new Map([[root, 1]]);
+  }
+
+  get size() {
+    return this.parents.size;
+  }
+
+  containsNode(id) {
+    return this.parents.has(id);
+  }
+
+  resetForEpoch(epoch) {
+    this.epoch = epoch;
+    this.parents.clear();
+    this.children.clear();
+    this.depths.clear();
+    this.parents.set(this.root, null);
+    this.depths.set(this.root, 1);
+  }
+
+  unlinkChild(parent, child) {
+    const kids = this.children.get(parent);
+    if (kids) {
+      kids.delete(child);
+      if (kids.size === 0) this.children.delete(parent);
+    }
+  }
+
+  linkChild(parent, child) {
+    let kids = this.children.get(parent);
+    if (!kids) {
+      kids = new Set();
+      this.children.set(parent, kids);
+    }
+    kids.add(child);
+  }
+
+  attachOrReparent(surfaceId, nodeId, newParent, maxDepth, seq) {
+    const hadNode = this.parents.has(nodeId);
+    const oldParent = hadNode ? (this.parents.get(nodeId) ?? null) : null;
+    const hasPreexistingChildren = this.children.has(nodeId);
+
+    if (!hadNode && !hasPreexistingChildren) {
+      // Fast path: genuinely new leaf node insertion in O(1).
+      const depth = newParent == null ? 1 : (this.depths.get(newParent) ?? 1) + 1;
       if (depth > maxDepth) {
         throw new Error(`Tree depth exceeded limit (${depth} > ${maxDepth}) at seq ${seq}`);
       }
-      cursor = parents.get(cursor) ?? null;
+      this.parents.set(nodeId, newParent);
+      this.depths.set(nodeId, depth);
+      if (newParent != null) this.linkChild(newParent, nodeId);
+      return { depth, delta: 1 };
     }
-    if (depth > maxDepthSeen) maxDepthSeen = depth;
+
+    if (hadNode && oldParent === newParent) {
+      return { depth: this.depths.get(nodeId) ?? 1, delta: 0 };
+    }
+
+    // Reparenting an existing node — or materializing a previously dangling parent —
+    // can create a cycle through nodes that already reference nodeId as their parent.
+    // Walk ancestors of newParent in O(D) before mutating the topology.
+    if (newParent != null) {
+      let cursor = newParent;
+      let steps = 0;
+      while (cursor != null) {
+        if (cursor === nodeId) {
+          throw new Error(`Cycle detected involving node #${nodeId} on surface ${surfaceId} at seq ${seq}`);
+        }
+        steps += 1;
+        if (steps > maxDepth) break;
+        cursor = this.parents.get(cursor) ?? null;
+      }
+    }
+
+    const newDepth = newParent == null ? 1 : (this.depths.get(newParent) ?? 1) + 1;
+    if (newDepth > maxDepth) {
+      throw new Error(`Tree depth exceeded limit (${newDepth} > ${maxDepth}) at seq ${seq}`);
+    }
+
+    if (hadNode && oldParent != null) this.unlinkChild(oldParent, nodeId);
+    if (newParent != null) this.linkChild(newParent, nodeId);
+    this.parents.set(nodeId, newParent);
+    this.depths.set(nodeId, newDepth);
+
+    let deepest = newDepth;
+    if (this.children.has(nodeId)) {
+      const stack = [[nodeId, newDepth]];
+      while (stack.length > 0) {
+        const [curr, currDepth] = stack.pop();
+        const kids = this.children.get(curr);
+        if (!kids) continue;
+        const childDepth = currDepth + 1;
+        for (const kid of kids) {
+          if (childDepth > maxDepth) {
+            throw new Error(`Tree depth exceeded limit (${childDepth} > ${maxDepth}) at seq ${seq}`);
+          }
+          this.depths.set(kid, childDepth);
+          if (childDepth > deepest) deepest = childDepth;
+          if (this.children.has(kid)) stack.push([kid, childDepth]);
+        }
+      }
+    }
+
+    return { depth: deepest, delta: hadNode ? 0 : 1 };
   }
-  return maxDepthSeen;
+
+  removeNode(nodeId) {
+    const existed = this.parents.has(nodeId);
+    if (existed) {
+      const oldParent = this.parents.get(nodeId) ?? null;
+      this.parents.delete(nodeId);
+      this.depths.delete(nodeId);
+      if (oldParent != null) this.unlinkChild(oldParent, nodeId);
+    }
+
+    const orphans = this.children.get(nodeId);
+    if (orphans) {
+      this.children.delete(nodeId);
+      const stack = [];
+      for (const child of orphans) {
+        if (this.parents.has(child)) {
+          this.parents.set(child, null);
+          this.depths.set(child, 1);
+          if (this.children.has(child)) stack.push([child, 1]);
+        }
+      }
+      while (stack.length > 0) {
+        const [curr, currDepth] = stack.pop();
+        const kids = this.children.get(curr);
+        if (!kids) continue;
+        const childDepth = currDepth + 1;
+        for (const kid of kids) {
+          this.depths.set(kid, childDepth);
+          if (this.children.has(kid)) stack.push([kid, childDepth]);
+        }
+      }
+    }
+
+    return existed;
+  }
+
+  setParentUnchecked(child, newParent) {
+    if (this.parents.has(child)) {
+      const oldParent = this.parents.get(child) ?? null;
+      if (oldParent !== newParent) {
+        if (oldParent != null) this.unlinkChild(oldParent, child);
+        if (newParent != null) this.linkChild(newParent, child);
+        this.parents.set(child, newParent);
+      }
+      return 0;
+    }
+    this.parents.set(child, newParent);
+    if (newParent != null) this.linkChild(newParent, child);
+    return 1;
+  }
+
+  detachUnchecked(id) {
+    if (!this.parents.has(id)) return;
+    const oldParent = this.parents.get(id) ?? null;
+    if (oldParent != null) {
+      this.unlinkChild(oldParent, id);
+      this.parents.set(id, null);
+    }
+  }
+
+  deleteUnchecked(id) {
+    const existed = this.parents.has(id);
+    if (existed) {
+      const oldParent = this.parents.get(id) ?? null;
+      this.parents.delete(id);
+      this.depths.delete(id);
+      if (oldParent != null) this.unlinkChild(oldParent, id);
+    }
+    const orphans = this.children.get(id);
+    if (orphans) {
+      this.children.delete(id);
+      for (const child of orphans) {
+        if (this.parents.has(child)) this.parents.set(child, null);
+      }
+    }
+    return existed;
+  }
+
+  clearForKeyframe() {
+    this.parents.clear();
+    this.children.clear();
+    this.depths.clear();
+  }
+
+  rebuildAndValidateDepths(surfaceId, maxDepth, seq) {
+    this.depths.clear();
+    const path = [];
+    let deepest = 0;
+
+    for (const startId of this.parents.keys()) {
+      if (this.depths.has(startId)) continue;
+      path.length = 0;
+      let cursor = startId;
+      let baseDepth = 0;
+
+      while (cursor != null) {
+        const state = this.depths.get(cursor);
+        if (state !== undefined) {
+          if (state === 0) {
+            throw new Error(`Cycle detected involving node #${cursor} on surface ${surfaceId} at seq ${seq}`);
+          }
+          baseDepth = state;
+          break;
+        }
+        if (this.parents.has(cursor)) {
+          this.depths.set(cursor, 0);
+          path.push(cursor);
+          cursor = this.parents.get(cursor) ?? null;
+        } else {
+          // Dangling parent reference terminates after counting 1 hop.
+          baseDepth = 1;
+          break;
+        }
+      }
+
+      for (let idx = path.length - 1; idx >= 0; idx -= 1) {
+        baseDepth += 1;
+        if (baseDepth > maxDepth) {
+          throw new Error(`Tree depth exceeded limit (${baseDepth} > ${maxDepth}) at seq ${seq}`);
+        }
+        this.depths.set(path[idx], baseDepth);
+        if (baseDepth > deepest) deepest = baseDepth;
+      }
+    }
+
+    return deepest;
+  }
 }
 
 function legacyInsetToV3(raw = [0, 0, 0, 0]) {
@@ -3051,12 +3303,16 @@ function validateTrace(rawTrace, byteLength = null, limits = DEFAULT_IMPORT_LIMI
   }
 
   const surfaceStates = new Map();
+  let totalNodes = 0;
   const surfacesObj = trace.surfaces || {};
   for (const [k, desc] of Object.entries(surfacesObj)) {
     const sid = Number(k);
     checkViewport(desc.viewport, limits.maxCoordAbs, 0);
-    const parents = new Map([[desc.root ?? 0, null]]);
-    surfaceStates.set(sid, { epoch: 0, root: desc.root ?? 0, parents });
+    surfaceStates.set(sid, new SurfaceTopology(0, desc.root ?? 0));
+    totalNodes += 1;
+  }
+  if (totalNodes > limits.maxNodes) {
+    throw new Error(`Node count exceeded limit (${totalNodes} > ${limits.maxNodes}) at seq 0`);
   }
 
   let prevSeq = -1;
@@ -3077,14 +3333,20 @@ function validateTrace(rawTrace, byteLength = null, limits = DEFAULT_IMPORT_LIMI
     const sid = ev.surfaceId ?? 1;
     let st = surfaceStates.get(sid);
     if (!st) {
-      st = { epoch: 0, root: 0, parents: new Map([[0, null]]) };
+      const nextTotal = totalNodes + 1;
+      if (nextTotal > limits.maxNodes) {
+        throw new Error(`Node count exceeded limit (${nextTotal} > ${limits.maxNodes}) at seq ${ev.seq}`);
+      }
+      st = new SurfaceTopology(0, 0);
       surfaceStates.set(sid, st);
+      totalNodes += 1;
+      maxNodesSeen = Math.max(maxNodesSeen, totalNodes);
     }
 
     if ((ev.epoch ?? 1) > st.epoch) {
-      st.epoch = ev.epoch ?? 1;
-      st.parents.clear();
-      st.parents.set(st.root, null);
+      totalNodes -= st.size;
+      st.resetForEpoch(ev.epoch ?? 1);
+      totalNodes += st.size;
     }
 
     const kind = ev.kind;
@@ -3097,28 +3359,52 @@ function validateTrace(rawTrace, byteLength = null, limits = DEFAULT_IMPORT_LIMI
         if (parent === nid) {
           throw new Error(`Cycle detected involving node #${nid} on surface ${sid} at seq ${ev.seq}`);
         }
-        if (!st.parents.has(parent)) {
+        if (!st.containsNode(parent)) {
           throw new Error(
             `Cross-surface or unknown parent #${parent} for child #${nid} on surface ${sid} at seq ${ev.seq}`
           );
         }
       }
-      st.parents.set(nid, parent);
-      const total = [...surfaceStates.values()].reduce((acc, s) => acc + s.parents.size, 0);
-      if (total > limits.maxNodes) {
-        throw new Error(`Node count exceeded limit (${total} > ${limits.maxNodes}) at seq ${ev.seq}`);
+      const isNew = !st.containsNode(nid);
+      const nextTotal = totalNodes + (isNew ? 1 : 0);
+      if (nextTotal > limits.maxNodes) {
+        throw new Error(`Node count exceeded limit (${nextTotal} > ${limits.maxNodes}) at seq ${ev.seq}`);
       }
-      maxNodesSeen = Math.max(maxNodesSeen, total);
-      maxDepthSeen = Math.max(maxDepthSeen, validateTreeStructure(sid, st.parents, limits.maxTreeDepth, ev.seq));
+      const { depth, delta } = st.attachOrReparent(sid, nid, parent, limits.maxTreeDepth, ev.seq);
+      totalNodes += delta;
+      maxNodesSeen = Math.max(maxNodesSeen, totalNodes);
+      maxDepthSeen = Math.max(maxDepthSeen, depth);
     } else if (kind === "update_node") {
       if (Array.isArray(ev.frame)) {
         for (const c of ev.frame) checkCoord(c, limits.maxCoordAbs, ev.seq);
       }
+      if (ev.parent !== undefined) {
+        const nid = ev.node_id ?? ev.nodeId;
+        const newParent = ev.parent ?? null;
+        if (newParent != null) {
+          if (newParent === nid) {
+            throw new Error(`Cycle detected involving node #${nid} on surface ${sid} at seq ${ev.seq}`);
+          }
+          if (!st.containsNode(newParent)) {
+            throw new Error(
+              `Cross-surface or unknown parent #${newParent} for child #${nid} on surface ${sid} at seq ${ev.seq}`
+            );
+          }
+        }
+        const isNew = !st.containsNode(nid);
+        const nextTotal = totalNodes + (isNew ? 1 : 0);
+        if (nextTotal > limits.maxNodes) {
+          throw new Error(`Node count exceeded limit (${nextTotal} > ${limits.maxNodes}) at seq ${ev.seq}`);
+        }
+        const { depth, delta } = st.attachOrReparent(sid, nid, newParent, limits.maxTreeDepth, ev.seq);
+        totalNodes += delta;
+        maxNodesSeen = Math.max(maxNodesSeen, totalNodes);
+        maxDepthSeen = Math.max(maxDepthSeen, depth);
+      }
     } else if (kind === "unregister_node") {
       const nid = ev.node_id ?? ev.nodeId;
-      st.parents.delete(nid);
-      for (const [cid, pid] of st.parents.entries()) {
-        if (pid === nid) st.parents.set(cid, null);
+      if (st.removeNode(nid)) {
+        totalNodes -= 1;
       }
     } else if (kind === "input_state") {
       const redacted = Boolean(ev.redacted);
@@ -3144,17 +3430,36 @@ function validateTrace(rawTrace, byteLength = null, limits = DEFAULT_IMPORT_LIMI
         for (const c of n.frame || [0, 0, 0, 0]) checkCoord(c, limits.maxCoordAbs, ev.seq);
       }
     } else if (kind === "trace_batch") {
+      let topologyChanged = false;
       for (const op of ev.ops || []) {
         if (op.op === "create") {
-          st.parents.set(op.id, null);
-          maxNodesSeen = Math.max(maxNodesSeen, st.parents.size);
+          topologyChanged = true;
+          if (st.containsNode(op.id) && op.id !== st.root) {
+            throw new Error(`Duplicate active node (${sid}, ${op.id}) at seq ${ev.seq}`);
+          }
+          totalNodes += st.setParentUnchecked(op.id, null);
+          if (totalNodes > limits.maxNodes) {
+            throw new Error(`Node count exceeded limit (${totalNodes} > ${limits.maxNodes}) at seq ${ev.seq}`);
+          }
+          maxNodesSeen = Math.max(maxNodesSeen, totalNodes);
         } else if (op.op === "insert") {
+          topologyChanged = true;
           if (op.parent === op.child) {
             throw new Error(`Cycle detected involving node #${op.child} on surface ${sid} at seq ${ev.seq}`);
           }
-          st.parents.set(op.child, op.parent);
+          totalNodes += st.setParentUnchecked(op.child, op.parent);
+          if (totalNodes > limits.maxNodes) {
+            throw new Error(`Node count exceeded limit (${totalNodes} > ${limits.maxNodes}) at seq ${ev.seq}`);
+          }
+          maxNodesSeen = Math.max(maxNodesSeen, totalNodes);
+        } else if (op.op === "remove") {
+          topologyChanged = true;
+          st.detachUnchecked(op.id);
         } else if (op.op === "delete") {
-          st.parents.delete(op.id);
+          topologyChanged = true;
+          if (st.deleteUnchecked(op.id)) {
+            totalNodes -= 1;
+          }
         } else if (op.op === "frame") {
           for (const c of [op.x, op.y, op.w, op.h]) checkCoord(c, limits.maxCoordAbs, ev.seq);
         } else if (op.op === "input") {
@@ -3164,21 +3469,33 @@ function validateTrace(rawTrace, byteLength = null, limits = DEFAULT_IMPORT_LIMI
           }
         }
       }
-      maxDepthSeen = Math.max(maxDepthSeen, validateTreeStructure(sid, st.parents, limits.maxTreeDepth, ev.seq));
+      if (topologyChanged) {
+        maxDepthSeen = Math.max(maxDepthSeen, st.rebuildAndValidateDepths(sid, limits.maxTreeDepth, ev.seq));
+      }
     } else if (kind === "keyframe") {
       const state = ev.state;
+      const entries = Object.entries(state.nodes || {});
+      if (entries.length > limits.maxNodes) {
+        throw new Error(`Node count exceeded limit (${entries.length} > ${limits.maxNodes}) at seq ${ev.seq}`);
+      }
       checkViewport(state.viewport, limits.maxCoordAbs, ev.seq);
-      st.parents.clear();
-      for (const [nk, n] of Object.entries(state.nodes || {})) {
+      const prevLen = st.size;
+      st.clearForKeyframe();
+      for (const [nk, n] of entries) {
         const nid = Number(nk);
         for (const c of n.frame || [0, 0, 0, 0]) checkCoord(c, limits.maxCoordAbs, ev.seq);
         if (n.inputState && (n.inputState.redacted || n.inputState.secure || n.inputState.imeComposing) && n.inputState.charLen != null) {
           throw new Error(`Keyframe leaked sensitive input charLen at seq ${ev.seq}`);
         }
-        st.parents.set(nid, n.parent ?? null);
+        st.setParentUnchecked(nid, n.parent ?? null);
       }
-      maxNodesSeen = Math.max(maxNodesSeen, st.parents.size);
-      maxDepthSeen = Math.max(maxDepthSeen, validateTreeStructure(sid, st.parents, limits.maxTreeDepth, ev.seq));
+      const nextTotal = totalNodes - prevLen + st.size;
+      if (nextTotal > limits.maxNodes) {
+        throw new Error(`Node count exceeded limit (${nextTotal} > ${limits.maxNodes}) at seq ${ev.seq}`);
+      }
+      totalNodes = nextTotal;
+      maxNodesSeen = Math.max(maxNodesSeen, totalNodes);
+      maxDepthSeen = Math.max(maxDepthSeen, st.rebuildAndValidateDepths(state.surfaceId ?? sid, limits.maxTreeDepth, ev.seq));
     } else if (kind === "gap") {
       gapCount += 1;
     }
@@ -4531,6 +4848,7 @@ class ReplayApp {
     this.treeFilter = "all";
     this.treeQuery = "";
     this.collapsedNodes = new Set();
+    this.treeDom = null;
     this.skipInactive = true;
     this.speed = 1;
     this.playing = false;
@@ -4677,6 +4995,7 @@ class ReplayApp {
       this.engine = null;
       this.activeSessionKey = null;
       this.selectedNodeId = null;
+      this.collapsedNodes.clear();
       this._showError(null);
       this._renderAll();
       this._renderTracks();
@@ -4834,6 +5153,7 @@ class ReplayApp {
     if (!this.engine || !this.engine.surfaceDescriptors.has(surfaceId)) return;
     this.activeSurfaceId = surfaceId;
     this.selectedNodeId = null;
+    this.collapsedNodes.clear();
     const vp = this.engine.surfaceDescriptors.get(surfaceId)?.viewport;
     if (vp && vp.h <= 340) this.zoom = 1.05;
     else if (vp && vp.w >= 500) this.zoom = 0.68;
@@ -4852,6 +5172,7 @@ class ReplayApp {
     this.dom.tabTree.classList.toggle("is-active", tab === "tree");
     this.dom.tabInspector.setAttribute("aria-selected", String(tab === "inspector"));
     this.dom.tabTree.setAttribute("aria-selected", String(tab === "tree"));
+    this.dom.inspectorScroll.classList.toggle("is-tree-mode", tab === "tree");
     this._renderInspector();
   }
 
@@ -5376,11 +5697,23 @@ class ReplayApp {
       screen.appendChild(box);
     }
 
+    if (this.selectedNodeId != null) {
+      const selectedItem = layout.byId.get(this.selectedNodeId);
+      if (selectedItem && selectedItem.node.kind !== "root") {
+        const sel = el("div", "selection-overlay-box");
+        sel.style.left = `${selectedItem.rect[0]}px`;
+        sel.style.top = `${selectedItem.rect[1]}px`;
+        sel.style.width = `${selectedItem.rect[2]}px`;
+        sel.style.height = `${selectedItem.rect[3]}px`;
+        screen.appendChild(sel);
+      }
+    }
+
     // Optional clip boxes overlay
     if (this.showClipBoxes) {
       for (const item of sortedItems) {
         if (item.node.kind === "scroll" || item.node.style.overflowHidden) {
-          const cb = el("div", "clip-box-overlay");
+          const cb = el("div", "clip-overlay-box");
           cb.style.left = `${item.rect[0]}px`;
           cb.style.top = `${item.rect[1]}px`;
           cb.style.width = `${item.rect[2]}px`;
@@ -5471,17 +5804,25 @@ class ReplayApp {
   }
 
   _renderInspector() {
-    clear(this.dom.inspectorScroll);
-    if (!this.engine) return;
+    const isTreeMode = this.activeInspectorTab === "tree";
+    this.dom.inspectorScroll.classList.toggle("is-tree-mode", isTreeMode);
+    if (!this.engine) {
+      this.treeDom = null;
+      clear(this.dom.inspectorScroll);
+      return;
+    }
 
     const snap = this.engine.stateAtIndex(this.currentIdx, this.activeSurfaceId);
     const layout = computeLayout(snap);
     this.dom.treeCountBadge.textContent = String(layout.items.length);
 
-    if (this.activeInspectorTab === "tree") {
+    if (isTreeMode) {
       this._renderTreeTab(snap, layout);
       return;
     }
+
+    this.treeDom = null;
+    clear(this.dom.inspectorScroll);
 
     const swallow = diagnoseClickSwallow(snap, layout);
     if (swallow) {
@@ -5601,76 +5942,212 @@ class ReplayApp {
     }
   }
 
-  _renderTreeTab(snap, layout) {
-    const controls = el("div", "tree-toolbar");
-    const search = el("input", "tree-search");
-    search.type = "search";
-    search.placeholder = "搜索 #id / testID / 类型...";
-    search.value = this.treeQuery;
-    search.addEventListener("input", () => {
-      this.treeQuery = search.value;
+  _ensureTreeDom() {
+    if (this.treeDom && this.treeDom.controls.parentNode === this.dom.inspectorScroll) {
+      return this.treeDom;
+    }
+
+    clear(this.dom.inspectorScroll);
+
+    const controls = el("div", "tree-controls");
+    const searchWrap = el("div", "tree-search-wrap");
+    const searchInput = el("input", "tree-search-input");
+    searchInput.type = "search";
+    searchInput.placeholder = "搜索 #id / testID / 类型...";
+    searchInput.value = this.treeQuery;
+    searchInput.addEventListener("input", () => {
+      this.treeQuery = searchInput.value;
       this._renderInspector();
     });
-    controls.appendChild(search);
+    searchWrap.appendChild(searchInput);
+    controls.appendChild(searchWrap);
+
+    const filterDefs = [
+      ["all", "全部"],
+      ["offscreen", "视口外"],
+      ["masked", "已遮罩"],
+      ["modal_scroll", "遮罩/滚动"],
+    ];
+    const filterBar = el("div", "tree-filter-bar");
+    const filterButtons = new Map();
+    for (const [key, label] of filterDefs) {
+      const btn = el("button", "filter-pill");
+      btn.type = "button";
+      btn.dataset.treeFilter = key;
+      const labelSpan = el("span", "", label);
+      const countSpan = el("span", "filter-pill-count", "0");
+      btn.appendChild(labelSpan);
+      btn.appendChild(countSpan);
+      btn.addEventListener("click", () => {
+        this.treeFilter = key;
+        this._renderInspector();
+      });
+      filterBar.appendChild(btn);
+      filterButtons.set(key, { btn, countSpan });
+    }
+    controls.appendChild(filterBar);
+
+    const list = el("div", "tree-list");
+    list.id = "tree-outline-list";
+
+    const selectedBar = el("div", "tree-selected-bar");
+    selectedBar.id = "tree-selected-bar";
+    selectedBar.hidden = true;
+    selectedBar.style.display = "none";
+
+    this.dom.inspectorScroll.appendChild(controls);
+    this.dom.inspectorScroll.appendChild(list);
+    this.dom.inspectorScroll.appendChild(selectedBar);
+
+    this.treeDom = {
+      controls,
+      searchInput,
+      filterBar,
+      filterButtons,
+      list,
+      selectedBar,
+    };
+    return this.treeDom;
+  }
+
+  _renderTreeTab(snap, layout) {
+    const treeDom = this._ensureTreeDom();
+
+    if (document.activeElement !== treeDom.searchInput && treeDom.searchInput.value !== this.treeQuery) {
+      treeDom.searchInput.value = this.treeQuery;
+    }
 
     const outline = buildTreeOutline(snap, layout, {
       filter: this.treeFilter,
       query: this.treeQuery,
     });
 
-    const filters = [
-      ["all", `全部 (${outline.counts.all})`],
-      ["offscreen", `视口外 (${outline.counts.offscreen})`],
-      ["masked", `已遮罩 (${outline.counts.masked})`],
-      ["modal_scroll", `遮罩/滚动 (${outline.counts.modal_scroll})`],
-    ];
-    const pillRow = el("div", "tree-filter-pills");
-    for (const [key, label] of filters) {
-      const p = el("button", `filter-pill${this.treeFilter === key ? " is-active" : ""}`, label);
-      p.type = "button";
-      p.dataset.treeFilter = key;
-      p.addEventListener("click", () => {
-        this.treeFilter = key;
+    for (const [key, { btn, countSpan }] of treeDom.filterButtons.entries()) {
+      btn.classList.toggle("is-active", this.treeFilter === key);
+      countSpan.textContent = `(${outline.counts[key] ?? 0})`;
+    }
+
+    const list = treeDom.list;
+    clear(list);
+
+    const isFiltering = this.treeFilter !== "all" || this.treeQuery.trim().length > 0;
+
+    if (outline.rows.length === 0) {
+      const empty = el("div", "tree-empty");
+      empty.appendChild(el("div", "tree-empty-title", "未找到匹配的节点"));
+      empty.appendChild(
+        el(
+          "div",
+          "tree-empty-desc",
+          this.treeQuery.trim()
+            ? `当前搜索词 “${this.treeQuery.trim()}” 与筛选条件下没有可显示的节点。`
+            : "当前筛选条件下没有匹配的节点。"
+        )
+      );
+      const resetBtn = el("button", "btn btn-ghost tree-empty-reset", "重置搜索与筛选");
+      resetBtn.type = "button";
+      resetBtn.addEventListener("click", () => {
+        this.treeQuery = "";
+        this.treeFilter = "all";
+        treeDom.searchInput.value = "";
         this._renderInspector();
       });
-      pillRow.appendChild(p);
-    }
-    controls.appendChild(pillRow);
-    this.dom.inspectorScroll.appendChild(controls);
-
-    const list = el("div", "tree-outline-list");
-    list.id = "tree-outline-list";
-    for (const row of outline.rows) {
-      const item = el("div", `tree-row${this.selectedNodeId === row.id ? " is-selected" : ""}${row.contextOnly ? " is-context" : ""}`);
-      item.dataset.treeNodeId = String(row.id);
-      item.style.paddingLeft = `${8 + row.depth * 14}px`;
-      item.appendChild(el("span", "tree-id", `#${row.id}`));
-      item.appendChild(el("span", "tree-kind", row.testIdCode ? `${row.kind} · ${row.testIdCode}` : row.kind));
-      for (const b of row.badges) {
-        item.appendChild(el("span", `pill pill-${b.tone}`, b.label));
+      empty.appendChild(resetBtn);
+      list.appendChild(empty);
+    } else {
+      const rowById = new Map();
+      for (const r of outline.rows) {
+        rowById.set(r.id, r);
       }
-      item.addEventListener("click", () => {
-        this.selectNode(row.id);
-        if (row.isOffscreen) {
-          this.showOffscreenGhosts = true;
-          this.dom.btnOffscreenGhosts.classList.add("btn-active");
-          this._renderCanvas();
-        }
-      });
-      list.appendChild(item);
-    }
-    this.dom.inspectorScroll.appendChild(list);
 
+      const hasCollapsedAncestor = (row) => {
+        if (isFiltering || this.collapsedNodes.size === 0) return false;
+        let pid = row.parentId;
+        let hops = 0;
+        while (pid != null && hops < 128) {
+          if (this.collapsedNodes.has(pid)) return true;
+          pid = rowById.get(pid)?.parentId ?? null;
+          hops += 1;
+        }
+        return false;
+      };
+
+      for (const row of outline.rows) {
+        if (hasCollapsedAncestor(row)) continue;
+
+        const item = el(
+          "div",
+          `tree-row${this.selectedNodeId === row.id ? " is-selected" : ""}${row.contextOnly ? " is-context-only" : ""}`
+        );
+        item.dataset.treeNodeId = String(row.id);
+        item.style.paddingLeft = `${4 + row.depth * 14}px`;
+
+        const isCollapsed = !isFiltering && this.collapsedNodes.has(row.id);
+        const caret = el("span", `tree-caret${row.hasChildren ? " is-toggle" : ""}`, row.hasChildren ? (isCollapsed ? "▸" : "▾") : "");
+        if (row.hasChildren) {
+          caret.title = isCollapsed ? "展开子节点" : "折叠子节点";
+          caret.setAttribute("aria-label", caret.title);
+          caret.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (this.collapsedNodes.has(row.id)) {
+              this.collapsedNodes.delete(row.id);
+            } else {
+              this.collapsedNodes.add(row.id);
+            }
+            this._renderInspector();
+          });
+        }
+        item.appendChild(caret);
+
+        item.appendChild(el("span", "tree-node-id", `#${row.id}`));
+        item.appendChild(
+          el("span", "tree-node-kind", row.testIdCode ? `${row.kind} · ${row.testIdCode}` : row.kind)
+        );
+        if (row.badges.length > 0) {
+          const badgesWrap = el("span", "tree-badges");
+          for (const b of row.badges) {
+            badgesWrap.appendChild(el("span", `tree-badge tone-${b.tone}`, b.label));
+          }
+          item.appendChild(badgesWrap);
+        }
+
+        item.addEventListener("click", () => {
+          this.selectNode(row.id);
+          if (row.isOffscreen) {
+            this.showOffscreenGhosts = true;
+            this.dom.btnOffscreenGhosts.classList.add("btn-active");
+            this._renderCanvas();
+          }
+        });
+        list.appendChild(item);
+      }
+    }
+
+    const bar = treeDom.selectedBar;
+    clear(bar);
     if (this.selectedNodeId != null) {
-      const bar = el("div", "tree-selected-bar");
-      bar.id = "tree-selected-bar";
-      bar.appendChild(el("span", "", `已选节点 #${this.selectedNodeId}`));
+      bar.hidden = false;
+      bar.style.display = "";
+      const head = el("div", "tree-selected-head");
+      head.appendChild(el("span", "", `已选节点 #${this.selectedNodeId}`));
       const openBtn = el("button", "btn btn-ghost", "查看属性");
       openBtn.id = "btn-tree-open-detail";
       openBtn.type = "button";
       openBtn.addEventListener("click", () => this.setInspectorTab("inspector"));
-      bar.appendChild(openBtn);
-      this.dom.inspectorScroll.appendChild(bar);
+      head.appendChild(openBtn);
+      bar.appendChild(head);
+
+      const selEntry = layout.byId.get(this.selectedNodeId);
+      if (selEntry) {
+        const n = selEntry.node;
+        const metaParts = [n.kind];
+        if (n.testIdCode) metaParts.push(n.testIdCode);
+        metaParts.push(selEntry.visibility);
+        bar.appendChild(el("div", "tree-selected-meta", metaParts.join(" · ")));
+      }
+    } else {
+      bar.hidden = true;
+      bar.style.display = "none";
     }
   }
 

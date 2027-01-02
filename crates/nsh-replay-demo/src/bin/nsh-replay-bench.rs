@@ -253,7 +253,16 @@ fn measure_group(
                 let node_id = 10 + (global_step % 50) as u32;
                 let frame = host.frames[&node_id];
                 rec.update_node(1, node_id, 1, Some(frame), None, None, None, None);
-                rec.record_scroll(1, 30, 1, [0.0, host.scroll_y], None, None, 1.0, step % 30 == 0);
+                rec.record_scroll(
+                    1,
+                    30,
+                    1,
+                    [0.0, host.scroll_y],
+                    None,
+                    None,
+                    1.0,
+                    step % 30 == 0,
+                );
                 if global_step.is_multiple_of(20) {
                     rec.record_touch(
                         1,
@@ -270,20 +279,29 @@ fn measure_group(
                     );
                 }
                 if global_step.is_multiple_of(15) {
-                    rec.record_input_state(1, 95, 1, true, true, false, Some("password-input"), || {
-                        Some(host.pwd_chars as u32)
-                    });
+                    rec.record_input_state(
+                        1,
+                        95,
+                        1,
+                        true,
+                        true,
+                        false,
+                        Some("password-input"),
+                        || Some(host.pwd_chars as u32),
+                    );
                 }
                 if let Some(drv) = probe_driver
-                    && global_step.is_multiple_of(250) && rec.is_active() {
-                        let ep = rec.current_epoch();
-                        if let Ok((vp, nodes, partial, reason)) = drv.capture_redacted_sync(
-                            ProbeRequest::for_surface(1, ep, ProbeBudget::default()),
-                            || rec.current_epoch(),
-                        ) {
-                            rec.record_native_snapshot(1, ep, vp, nodes, partial, reason);
-                        }
+                    && global_step.is_multiple_of(250)
+                    && rec.is_active()
+                {
+                    let ep = rec.current_epoch();
+                    if let Ok((vp, nodes, partial, reason)) = drv.capture_redacted_sync(
+                        ProbeRequest::for_surface(1, ep, ProbeBudget::default()),
+                        || rec.current_epoch(),
+                    ) {
+                        rec.record_native_snapshot(1, ep, vp, nodes, partial, reason);
                     }
+                }
             }
 
             let dt_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
@@ -305,7 +323,10 @@ fn measure_group(
     }
 }
 
-fn setup_recorder(start_active: bool, standby_mode: StandbyMode) -> (Arc<SessionRecorderV3>, Arc<ManualClock>) {
+fn setup_recorder(
+    start_active: bool,
+    standby_mode: StandbyMode,
+) -> (Arc<SessionRecorderV3>, Arc<ManualClock>) {
     let clock = Arc::new(ManualClock::new(0));
     let cfg = RecorderConfig {
         start_active,
@@ -412,11 +433,25 @@ fn run_five_minute_flight_recorder_stress() {
                 None,
                 None,
             );
-            rec.record_scroll(1, 10, 1, [0.0, (sec * 10 + sub) as f32], None, None, 1.0, sub == 9);
+            rec.record_scroll(
+                1,
+                10,
+                1,
+                [0.0, (sec * 10 + sub) as f32],
+                None,
+                None,
+                1.0,
+                sub == 9,
+            );
             rec.record_pointer(1, PointerPhase::Move, 180.0, 320.0 + (sub as f32), None);
         }
         if sec % 30 == 0 {
-            rec.record_mark(1, MarkNamespace::Agent, MarkCode::FirstOutput, Some(sec as u32));
+            rec.record_mark(
+                1,
+                MarkNamespace::Agent,
+                MarkCode::FirstOutput,
+                Some(sec as u32),
+            );
         }
         std::thread::sleep(std::time::Duration::from_micros(150));
     }
@@ -445,7 +480,9 @@ fn run_five_minute_flight_recorder_stress() {
     let dec_ms = t_dec.elapsed().as_secs_f64() * 1000.0;
     validate_trace_file(&trace, ImportLimits::default()).expect("valid stress trace");
 
-    println!("\n=== Group C3: Continuous 5-Minute Flight Recorder Stress (360s logical -> 300s ring) ===");
+    println!(
+        "\n=== Group C3: Continuous 5-Minute Flight Recorder Stress (360s logical -> 300s ring) ==="
+    );
     println!(
         "Retained events: {} | Evicted keyframes: {} | Gaps: {} | Window: {:.2}s",
         report.event_count,
@@ -475,7 +512,14 @@ fn main() {
     let ticks_per_round = 1_000usize;
 
     // Group A: No SDK Baseline
-    let a = measure_group("A  No-SDK Baseline", rounds, ticks_per_round, None, None, None);
+    let a = measure_group(
+        "A  No-SDK Baseline",
+        rounds,
+        ticks_per_round,
+        None,
+        None,
+        None,
+    );
 
     // Group B-dormant: SDK integrated, disabled, Dormant standby
     let (rec_bd, clk_bd) = setup_recorder(false, StandbyMode::Dormant);
@@ -536,7 +580,10 @@ fn main() {
         "{:<28} | {:>8} | {:>8} | {:>8} | {:>8} | {:>10}",
         "Group", "p50 (µs)", "p95 (µs)", "p99 (µs)", "mean(µs)", "ΔHeap(KiB)"
     );
-    println!("{:-<28}-+-{:-<8}-+-{:-<8}-+-{:-<8}-+-{:-<8}-+-{:-<10}", "", "", "", "", "", "");
+    println!(
+        "{:-<28}-+-{:-<8}-+-{:-<8}-+-{:-<8}-+-{:-<8}-+-{:-<10}",
+        "", "", "", "", "", ""
+    );
     for row in [&a, &b_dormant, &b_ready, &c1, &c2] {
         println!(
             "{:<28} | {:>8.3} | {:>8.3} | {:>8.3} | {:>8.3} | {:>10.1}",

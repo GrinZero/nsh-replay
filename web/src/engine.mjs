@@ -1502,6 +1502,158 @@ function applyEventToSurfaceMirror(mirror, ev, desc) {
   return mirror;
 }
 
+export const EVENT_CATEGORIES = Object.freeze([
+  "interaction",
+  "structural",
+  "probe",
+  "mark",
+  "gap",
+]);
+
+export function classifyEventCategory(ev) {
+  if (!ev) return "structural";
+  const kind = ev.kind;
+  if (kind === "gap") return "gap";
+  if (kind === "mark") return "mark";
+  if (kind === "native_snapshot" || ev.source === "native_probe_l2") return "probe";
+  if (
+    kind === "touch" ||
+    kind === "pointer" ||
+    kind === "scroll" ||
+    kind === "activation" ||
+    kind === "input_state"
+  ) {
+    return "interaction";
+  }
+  return "structural";
+}
+
+function extractNodeId(val) {
+  if (val == null) return null;
+  if (typeof val === "number") return val;
+  if (typeof val === "object") {
+    const id = val.nodeId ?? val.node_id;
+    return id != null ? id : null;
+  }
+  return null;
+}
+
+function summarizeIndexedEvent(ev, nodeId, testIdCode, reason, markLabel) {
+  switch (ev.kind) {
+    case "touch": {
+      const phase = ev.phase || "start";
+      const coords = ev.x != null && ev.y != null ? ` (${Math.round(ev.x)}, ${Math.round(ev.y)})` : "";
+      const tgt = nodeId != null ? ` #${nodeId}` : "";
+      const tid = testIdCode ? ` · ${testIdCode}` : "";
+      const mask = ev.masked ? " [masked]" : "";
+      return `${phase}${coords}${tgt}${tid}${mask}`;
+    }
+    case "pointer": {
+      const phase = ev.phase || "move";
+      const coords = ev.x != null && ev.y != null ? ` (${Math.round(ev.x)}, ${Math.round(ev.y)})` : "";
+      const mask = ev.masked ? " [masked]" : "";
+      return `${phase}${coords}${mask}`;
+    }
+    case "scroll": {
+      const off = Array.isArray(ev.offset) ? ` (${Math.round(ev.offset[0])}, ${Math.round(ev.offset[1])})` : "";
+      const tgt = nodeId != null ? `#${nodeId}` : "";
+      const tid = testIdCode ? ` · ${testIdCode}` : "";
+      const fin = ev.final ? " final" : "";
+      return `${tgt}${tid}${off}${fin}`.trim();
+    }
+    case "activation": {
+      const handlerId = extractNodeId(ev.handler_node ?? ev.handlerNode);
+      const tgt = handlerId != null ? `handler #${handlerId}` : (nodeId != null ? `#${nodeId}` : "");
+      const tid = testIdCode ? ` · ${testIdCode}` : "";
+      return reason ? `${tgt ? `${tgt}${tid} · ` : ""}${reason}` : (`${tgt}${tid}`.trim() || "activated");
+    }
+    case "input_state": {
+      const tgt = nodeId != null ? `#${nodeId}` : "";
+      const tid = testIdCode ? ` · ${testIdCode}` : "";
+      const tag = ev.secure ? "secure REDACTED" : ev.redacted ? "REDACTED" : "input";
+      return `${tgt}${tid} ${tag}`.trim();
+    }
+    case "mark": {
+      const req = ev.request != null ? ` req #${ev.request}` : "";
+      const base = markLabel || `${ev.namespace || "app"}.${ev.code || "mark"}`;
+      return `${base}${req}`;
+    }
+    case "gap": {
+      const lost = ev.lost != null ? ` (lost=${ev.lost})` : "";
+      return `${reason || "gap"}${lost}`;
+    }
+    case "native_snapshot": {
+      const sid = ev.snapshot_id ?? ev.snapshotId ?? "";
+      const count = Array.isArray(ev.nodes) ? ev.nodes.length : 0;
+      return `snapshot #${sid} (${count} nodes${ev.partial ? ", partial" : ""})`;
+    }
+    case "register_node":
+    case "update_node":
+    case "unregister_node": {
+      const vk = ev.view_kind ?? ev.viewKind ?? "";
+      const tgt = nodeId != null ? `#${nodeId}` : "";
+      const tid = testIdCode ? ` · ${testIdCode}` : "";
+      return `${tgt}${vk ? ` ${vk}` : ""}${tid}`.trim();
+    }
+    case "surface_lifecycle": {
+      const act = ev.action || "update";
+      const lbl = ev.label_code ?? ev.labelCode ?? "";
+      return `${act}${lbl ? ` · ${lbl}` : ""}`;
+    }
+    case "viewport_insets": {
+      const vp = ev.viewport;
+      if (!vp) return "viewport";
+      const kb = vp.insets?.keyboard?.[2] ?? 0;
+      return `${Math.round(vp.w)}×${Math.round(vp.h)} pt${kb > 0 ? ` · kb=${Math.round(kb)}pt` : ""}`;
+    }
+    case "keyframe": {
+      const count = ev.state?.nodes ? Object.keys(ev.state.nodes).length : 0;
+      return `epoch #${ev.epoch ?? 1} (${count} nodes)`;
+    }
+    case "trace_batch": {
+      const verb = ev.step_verb ?? ev.stepVerb ?? "batch";
+      const count = Array.isArray(ev.ops) ? ev.ops.length : 0;
+      return `${verb} (${count} ops)`;
+    }
+    default:
+      return reason || (nodeId != null ? `#${nodeId}` : ev.kind || "");
+  }
+}
+
+export function filterEventIndex(eventIndex, options = {}) {
+  if (!Array.isArray(eventIndex) || eventIndex.length === 0) return [];
+  const rawQuery = (options.query || "").trim().toLowerCase();
+  const tokens = rawQuery ? rawQuery.split(/\s+/).filter(Boolean) : null;
+  const categories = options.categories instanceof Set && options.categories.size > 0 ? options.categories : null;
+  const sources = options.sources instanceof Set && options.sources.size > 0 ? options.sources : null;
+  const surfaces = options.surfaces instanceof Set && options.surfaces.size > 0 ? options.surfaces : null;
+
+  if (!tokens && !categories && !sources && !surfaces) {
+    return eventIndex;
+  }
+
+  const out = [];
+  for (let i = 0; i < eventIndex.length; i += 1) {
+    const entry = eventIndex[i];
+    if (categories && !categories.has(entry.category)) continue;
+    if (sources && !sources.has(entry.source)) continue;
+    if (surfaces && !surfaces.has(entry.surfaceId)) continue;
+    if (tokens) {
+      let allMatch = true;
+      const hay = entry.searchText;
+      for (let t = 0; t < tokens.length; t += 1) {
+        if (!hay.includes(tokens[t])) {
+          allMatch = false;
+          break;
+        }
+      }
+      if (!allMatch) continue;
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
 export class ReplayEngine {
   constructor(rawTrace, byteLength = null, limits = DEFAULT_IMPORT_LIMITS) {
     const { trace, report } = validateTrace(rawTrace, byteLength, limits);
@@ -1551,18 +1703,37 @@ export class ReplayEngine {
     this.gapRanges = [];
     this.requestThreads = new Map();
     this.sourcesPresent = new Set(this.trace.coverage?.sourcesPresent || []);
+    this.eventIndex = new Array(this.events.length);
+    this.eventCategoryCounts = {
+      interaction: 0,
+      structural: 0,
+      probe: 0,
+      mark: 0,
+      gap: 0,
+    };
+    this.eventSourceCounts = new Map();
+    this.eventSurfaceCounts = new Map();
 
     const activeGapBySurface = new Map();
+    const knownNodeTestId = new Map();
 
     for (let i = 0; i < this.events.length; i += 1) {
       const ev = this.events[i];
       const sid = ev.surfaceId ?? 1;
       const tUs = this.eventDisplayUs[i];
+      const src = ev.source || "unknown";
       if (ev.source) this.sourcesPresent.add(ev.source);
 
       if (ev.kind === "keyframe") {
         if (!this.keyframesBySurface.has(sid)) this.keyframesBySurface.set(sid, []);
         this.keyframesBySurface.get(sid).push({ idx: i, seq: ev.seq, tUs, epoch: ev.epoch ?? 1 });
+        const kfNodes = ev.state?.nodes;
+        if (kfNodes && typeof kfNodes === "object") {
+          for (const [nidKey, n] of Object.entries(kfNodes)) {
+            const tid = n?.testIdCode ?? n?.test_id_code ?? null;
+            if (tid) knownNodeTestId.set(`${sid}:${nidKey}`, tid);
+          }
+        }
       }
       if (
         ev.kind === "register_node" ||
@@ -1600,6 +1771,80 @@ export class ReplayEngine {
           lost: ev.lost,
         });
       }
+
+      const rawNodeId =
+        extractNodeId(ev.node_id) ??
+        extractNodeId(ev.nodeId) ??
+        extractNodeId(ev.target) ??
+        extractNodeId(ev.target_node) ??
+        extractNodeId(ev.targetNode) ??
+        extractNodeId(ev.handler_node) ??
+        extractNodeId(ev.handlerNode) ??
+        null;
+      const directTestId = ev.test_id_code ?? ev.testIdCode ?? null;
+      if (rawNodeId != null && directTestId) {
+        knownNodeTestId.set(`${sid}:${rawNodeId}`, directTestId);
+      }
+      const testIdCode = directTestId ?? (rawNodeId != null ? (knownNodeTestId.get(`${sid}:${rawNodeId}`) ?? null) : null);
+      const reason = ev.reason ?? ev.suppressed_reason ?? ev.suppressedReason ?? ev.partial_reason ?? ev.partialReason ?? null;
+      const code = ev.code ?? null;
+      const namespace = ev.namespace ?? null;
+      const request = ev.request ?? null;
+      const category = classifyEventCategory(ev);
+      const markDictEntry = ev.kind === "mark" ? this.markDict.get(`${namespace}:${code}`) : null;
+      const summary = summarizeIndexedEvent(ev, rawNodeId, testIdCode, reason, markDictEntry?.label ?? null);
+
+      this.eventCategoryCounts[category] = (this.eventCategoryCounts[category] || 0) + 1;
+      this.eventSourceCounts.set(src, (this.eventSourceCounts.get(src) || 0) + 1);
+      this.eventSurfaceCounts.set(sid, (this.eventSurfaceCounts.get(sid) || 0) + 1);
+
+      const searchParts = [
+        `#${ev.seq ?? i + 1}`,
+        String(ev.seq ?? i + 1),
+        ev.kind || "",
+        category,
+        src,
+        `s${sid}`,
+      ];
+      if (code) searchParts.push(String(code));
+      if (namespace) searchParts.push(String(namespace));
+      if (request != null) searchParts.push(`req`, `#${request}`, String(request));
+      if (rawNodeId != null) searchParts.push(`#${rawNodeId}`, String(rawNodeId));
+      if (testIdCode) searchParts.push(String(testIdCode));
+      if (reason) searchParts.push(String(reason));
+      if (ev.phase) searchParts.push(String(ev.phase));
+      if (ev.step_verb ?? ev.stepVerb) searchParts.push(String(ev.step_verb ?? ev.stepVerb));
+      if (ev.action) searchParts.push(String(ev.action));
+      if (ev.view_kind ?? ev.viewKind) searchParts.push(String(ev.view_kind ?? ev.viewKind));
+      if (ev.label_code ?? ev.labelCode) searchParts.push(String(ev.label_code ?? ev.labelCode));
+      if (markDictEntry?.label) searchParts.push(String(markDictEntry.label));
+      if (ev.kind === "native_snapshot" && Array.isArray(ev.nodes)) {
+        for (let nIdx = 0; nIdx < ev.nodes.length; nIdx += 1) {
+          const pn = ev.nodes[nIdx];
+          const ptid = pn?.testIdCode ?? pn?.test_id_code;
+          if (ptid) searchParts.push(String(ptid));
+          const linked = pn?.linkedNodeId ?? pn?.linked_node_id;
+          if (linked != null) searchParts.push(`#${linked}`, String(linked));
+        }
+      }
+
+      this.eventIndex[i] = {
+        idx: i,
+        seq: ev.seq ?? i + 1,
+        tUs,
+        surfaceId: sid,
+        kind: ev.kind || "unknown",
+        category,
+        source: src,
+        code,
+        namespace,
+        request,
+        nodeId: rawNodeId,
+        testIdCode,
+        reason,
+        summary,
+        searchText: searchParts.join(" ").toLowerCase(),
+      };
     }
 
     for (const g of activeGapBySurface.values()) {

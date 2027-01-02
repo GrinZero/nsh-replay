@@ -592,27 +592,30 @@ body {
   height: 40px;
   flex-shrink: 0;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
-  padding: 5px 10px;
+  padding: 5px 8px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
 }
 
 .inspector-tab {
   height: 100%;
+  padding: 0 6px;
   border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   font-family: inherit;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
+  white-space: nowrap;
+  min-width: 0;
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
@@ -1569,6 +1572,375 @@ body {
   width: 10px;
   height: 16px;
 }
+
+/* ============================================================================
+ * Virtualized Events Tab & Clickable Request Mark Buttons
+ * ============================================================================ */
+.inspector-scroll[hidden],
+.events-pane[hidden],
+.events-mini-btn[hidden] {
+  display: none !important;
+}
+
+.events-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 12px 10px 12px;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.events-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.events-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.events-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 11.5px;
+  font-family: inherit;
+  outline: none;
+}
+
+.events-search-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.events-filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.events-filter-label {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-right: 2px;
+}
+
+.events-filter-pill {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.events-filter-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.events-filter-pill.is-active {
+  background: var(--accent-soft);
+  border-color: rgba(37, 99, 235, 0.45);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.events-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 2px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.events-meta-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.events-mini-btn {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.events-mini-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.events-mini-btn.is-active {
+  background: var(--accent-soft);
+  border-color: rgba(37, 99, 235, 0.4);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.events-list-viewport {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.events-list-spacer {
+  position: relative;
+  width: 100%;
+}
+
+.events-list-items {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  will-change: transform;
+}
+
+.event-row {
+  height: 44px;
+  width: 100%;
+  padding: 4px 8px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  transition: background 90ms ease;
+}
+
+.event-row:hover {
+  background: var(--surface-hover);
+}
+
+.event-row.is-active {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.event-row-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.event-row-time {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  min-width: 44px;
+}
+
+.event-surface-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.event-surface-badge.is-secondary {
+  background: var(--purple-soft);
+  border-color: rgba(124, 58, 237, 0.35);
+  color: var(--purple);
+}
+
+.event-cat-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.event-cat-interaction {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.event-cat-structural {
+  background: var(--unknown-soft);
+  color: var(--text-secondary);
+}
+
+.event-cat-probe {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.event-cat-mark {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.event-cat-gap {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.event-row-kind {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.event-row-seq {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.event-row-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.event-row-summary {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.event-row-source {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.events-empty-state {
+  padding: 28px 14px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+/* Clickable Business Request Marks */
+.request-marks-row {
+  align-items: flex-start;
+}
+
+.request-marks-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mark-jump-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 21px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.mark-jump-btn:hover {
+  background: var(--amber-soft);
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+.mark-jump-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.mark-arrow {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  user-select: none;
+}
 </style>
 </head>
 <body>
@@ -1627,8 +1999,13 @@ body {
             <span>节点树</span>
             <span id="tree-count-badge" class="tab-count">0</span>
           </button>
+          <button id="tab-events" class="inspector-tab" type="button" role="tab" aria-selected="false">
+            <span>Events</span>
+            <span id="events-count-badge" class="tab-count">0</span>
+          </button>
         </div>
         <div id="inspector-scroll" class="inspector-scroll"></div>
+        <div id="events-pane" class="events-pane" hidden></div>
       </aside>
     </main>
 
@@ -3992,6 +4369,158 @@ function applyEventToSurfaceMirror(mirror, ev, desc) {
   return mirror;
 }
 
+const EVENT_CATEGORIES = Object.freeze([
+  "interaction",
+  "structural",
+  "probe",
+  "mark",
+  "gap",
+]);
+
+function classifyEventCategory(ev) {
+  if (!ev) return "structural";
+  const kind = ev.kind;
+  if (kind === "gap") return "gap";
+  if (kind === "mark") return "mark";
+  if (kind === "native_snapshot" || ev.source === "native_probe_l2") return "probe";
+  if (
+    kind === "touch" ||
+    kind === "pointer" ||
+    kind === "scroll" ||
+    kind === "activation" ||
+    kind === "input_state"
+  ) {
+    return "interaction";
+  }
+  return "structural";
+}
+
+function extractNodeId(val) {
+  if (val == null) return null;
+  if (typeof val === "number") return val;
+  if (typeof val === "object") {
+    const id = val.nodeId ?? val.node_id;
+    return id != null ? id : null;
+  }
+  return null;
+}
+
+function summarizeIndexedEvent(ev, nodeId, testIdCode, reason, markLabel) {
+  switch (ev.kind) {
+    case "touch": {
+      const phase = ev.phase || "start";
+      const coords = ev.x != null && ev.y != null ? ` (${Math.round(ev.x)}, ${Math.round(ev.y)})` : "";
+      const tgt = nodeId != null ? ` #${nodeId}` : "";
+      const tid = testIdCode ? ` · ${testIdCode}` : "";
+      const mask = ev.masked ? " [masked]" : "";
+      return `${phase}${coords}${tgt}${tid}${mask}`;
+    }
+    case "pointer": {
+      const phase = ev.phase || "move";
+      const coords = ev.x != null && ev.y != null ? ` (${Math.round(ev.x)}, ${Math.round(ev.y)})` : "";
+      const mask = ev.masked ? " [masked]" : "";
+      return `${phase}${coords}${mask}`;
+    }
+    case "scroll": {
+      const off = Array.isArray(ev.offset) ? ` (${Math.round(ev.offset[0])}, ${Math.round(ev.offset[1])})` : "";
+      const tgt = nodeId != null ? `#${nodeId}` : "";
+      const tid = testIdCode ? ` · ${testIdCode}` : "";
+      const fin = ev.final ? " final" : "";
+      return `${tgt}${tid}${off}${fin}`.trim();
+    }
+    case "activation": {
+      const handlerId = extractNodeId(ev.handler_node ?? ev.handlerNode);
+      const tgt = handlerId != null ? `handler #${handlerId}` : (nodeId != null ? `#${nodeId}` : "");
+      const tid = testIdCode ? ` · ${testIdCode}` : "";
+      return reason ? `${tgt ? `${tgt}${tid} · ` : ""}${reason}` : (`${tgt}${tid}`.trim() || "activated");
+    }
+    case "input_state": {
+      const tgt = nodeId != null ? `#${nodeId}` : "";
+      const tid = testIdCode ? ` · ${testIdCode}` : "";
+      const tag = ev.secure ? "secure REDACTED" : ev.redacted ? "REDACTED" : "input";
+      return `${tgt}${tid} ${tag}`.trim();
+    }
+    case "mark": {
+      const req = ev.request != null ? ` req #${ev.request}` : "";
+      const base = markLabel || `${ev.namespace || "app"}.${ev.code || "mark"}`;
+      return `${base}${req}`;
+    }
+    case "gap": {
+      const lost = ev.lost != null ? ` (lost=${ev.lost})` : "";
+      return `${reason || "gap"}${lost}`;
+    }
+    case "native_snapshot": {
+      const sid = ev.snapshot_id ?? ev.snapshotId ?? "";
+      const count = Array.isArray(ev.nodes) ? ev.nodes.length : 0;
+      return `snapshot #${sid} (${count} nodes${ev.partial ? ", partial" : ""})`;
+    }
+    case "register_node":
+    case "update_node":
+    case "unregister_node": {
+      const vk = ev.view_kind ?? ev.viewKind ?? "";
+      const tgt = nodeId != null ? `#${nodeId}` : "";
+      const tid = testIdCode ? ` · ${testIdCode}` : "";
+      return `${tgt}${vk ? ` ${vk}` : ""}${tid}`.trim();
+    }
+    case "surface_lifecycle": {
+      const act = ev.action || "update";
+      const lbl = ev.label_code ?? ev.labelCode ?? "";
+      return `${act}${lbl ? ` · ${lbl}` : ""}`;
+    }
+    case "viewport_insets": {
+      const vp = ev.viewport;
+      if (!vp) return "viewport";
+      const kb = vp.insets?.keyboard?.[2] ?? 0;
+      return `${Math.round(vp.w)}×${Math.round(vp.h)} pt${kb > 0 ? ` · kb=${Math.round(kb)}pt` : ""}`;
+    }
+    case "keyframe": {
+      const count = ev.state?.nodes ? Object.keys(ev.state.nodes).length : 0;
+      return `epoch #${ev.epoch ?? 1} (${count} nodes)`;
+    }
+    case "trace_batch": {
+      const verb = ev.step_verb ?? ev.stepVerb ?? "batch";
+      const count = Array.isArray(ev.ops) ? ev.ops.length : 0;
+      return `${verb} (${count} ops)`;
+    }
+    default:
+      return reason || (nodeId != null ? `#${nodeId}` : ev.kind || "");
+  }
+}
+
+function filterEventIndex(eventIndex, options = {}) {
+  if (!Array.isArray(eventIndex) || eventIndex.length === 0) return [];
+  const rawQuery = (options.query || "").trim().toLowerCase();
+  const tokens = rawQuery ? rawQuery.split(/\s+/).filter(Boolean) : null;
+  const categories = options.categories instanceof Set && options.categories.size > 0 ? options.categories : null;
+  const sources = options.sources instanceof Set && options.sources.size > 0 ? options.sources : null;
+  const surfaces = options.surfaces instanceof Set && options.surfaces.size > 0 ? options.surfaces : null;
+
+  if (!tokens && !categories && !sources && !surfaces) {
+    return eventIndex;
+  }
+
+  const out = [];
+  for (let i = 0; i < eventIndex.length; i += 1) {
+    const entry = eventIndex[i];
+    if (categories && !categories.has(entry.category)) continue;
+    if (sources && !sources.has(entry.source)) continue;
+    if (surfaces && !surfaces.has(entry.surfaceId)) continue;
+    if (tokens) {
+      let allMatch = true;
+      const hay = entry.searchText;
+      for (let t = 0; t < tokens.length; t += 1) {
+        if (!hay.includes(tokens[t])) {
+          allMatch = false;
+          break;
+        }
+      }
+      if (!allMatch) continue;
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
 class ReplayEngine {
   constructor(rawTrace, byteLength = null, limits = DEFAULT_IMPORT_LIMITS) {
     const { trace, report } = validateTrace(rawTrace, byteLength, limits);
@@ -4041,18 +4570,37 @@ class ReplayEngine {
     this.gapRanges = [];
     this.requestThreads = new Map();
     this.sourcesPresent = new Set(this.trace.coverage?.sourcesPresent || []);
+    this.eventIndex = new Array(this.events.length);
+    this.eventCategoryCounts = {
+      interaction: 0,
+      structural: 0,
+      probe: 0,
+      mark: 0,
+      gap: 0,
+    };
+    this.eventSourceCounts = new Map();
+    this.eventSurfaceCounts = new Map();
 
     const activeGapBySurface = new Map();
+    const knownNodeTestId = new Map();
 
     for (let i = 0; i < this.events.length; i += 1) {
       const ev = this.events[i];
       const sid = ev.surfaceId ?? 1;
       const tUs = this.eventDisplayUs[i];
+      const src = ev.source || "unknown";
       if (ev.source) this.sourcesPresent.add(ev.source);
 
       if (ev.kind === "keyframe") {
         if (!this.keyframesBySurface.has(sid)) this.keyframesBySurface.set(sid, []);
         this.keyframesBySurface.get(sid).push({ idx: i, seq: ev.seq, tUs, epoch: ev.epoch ?? 1 });
+        const kfNodes = ev.state?.nodes;
+        if (kfNodes && typeof kfNodes === "object") {
+          for (const [nidKey, n] of Object.entries(kfNodes)) {
+            const tid = n?.testIdCode ?? n?.test_id_code ?? null;
+            if (tid) knownNodeTestId.set(`${sid}:${nidKey}`, tid);
+          }
+        }
       }
       if (
         ev.kind === "register_node" ||
@@ -4090,6 +4638,80 @@ class ReplayEngine {
           lost: ev.lost,
         });
       }
+
+      const rawNodeId =
+        extractNodeId(ev.node_id) ??
+        extractNodeId(ev.nodeId) ??
+        extractNodeId(ev.target) ??
+        extractNodeId(ev.target_node) ??
+        extractNodeId(ev.targetNode) ??
+        extractNodeId(ev.handler_node) ??
+        extractNodeId(ev.handlerNode) ??
+        null;
+      const directTestId = ev.test_id_code ?? ev.testIdCode ?? null;
+      if (rawNodeId != null && directTestId) {
+        knownNodeTestId.set(`${sid}:${rawNodeId}`, directTestId);
+      }
+      const testIdCode = directTestId ?? (rawNodeId != null ? (knownNodeTestId.get(`${sid}:${rawNodeId}`) ?? null) : null);
+      const reason = ev.reason ?? ev.suppressed_reason ?? ev.suppressedReason ?? ev.partial_reason ?? ev.partialReason ?? null;
+      const code = ev.code ?? null;
+      const namespace = ev.namespace ?? null;
+      const request = ev.request ?? null;
+      const category = classifyEventCategory(ev);
+      const markDictEntry = ev.kind === "mark" ? this.markDict.get(`${namespace}:${code}`) : null;
+      const summary = summarizeIndexedEvent(ev, rawNodeId, testIdCode, reason, markDictEntry?.label ?? null);
+
+      this.eventCategoryCounts[category] = (this.eventCategoryCounts[category] || 0) + 1;
+      this.eventSourceCounts.set(src, (this.eventSourceCounts.get(src) || 0) + 1);
+      this.eventSurfaceCounts.set(sid, (this.eventSurfaceCounts.get(sid) || 0) + 1);
+
+      const searchParts = [
+        `#${ev.seq ?? i + 1}`,
+        String(ev.seq ?? i + 1),
+        ev.kind || "",
+        category,
+        src,
+        `s${sid}`,
+      ];
+      if (code) searchParts.push(String(code));
+      if (namespace) searchParts.push(String(namespace));
+      if (request != null) searchParts.push(`req`, `#${request}`, String(request));
+      if (rawNodeId != null) searchParts.push(`#${rawNodeId}`, String(rawNodeId));
+      if (testIdCode) searchParts.push(String(testIdCode));
+      if (reason) searchParts.push(String(reason));
+      if (ev.phase) searchParts.push(String(ev.phase));
+      if (ev.step_verb ?? ev.stepVerb) searchParts.push(String(ev.step_verb ?? ev.stepVerb));
+      if (ev.action) searchParts.push(String(ev.action));
+      if (ev.view_kind ?? ev.viewKind) searchParts.push(String(ev.view_kind ?? ev.viewKind));
+      if (ev.label_code ?? ev.labelCode) searchParts.push(String(ev.label_code ?? ev.labelCode));
+      if (markDictEntry?.label) searchParts.push(String(markDictEntry.label));
+      if (ev.kind === "native_snapshot" && Array.isArray(ev.nodes)) {
+        for (let nIdx = 0; nIdx < ev.nodes.length; nIdx += 1) {
+          const pn = ev.nodes[nIdx];
+          const ptid = pn?.testIdCode ?? pn?.test_id_code;
+          if (ptid) searchParts.push(String(ptid));
+          const linked = pn?.linkedNodeId ?? pn?.linked_node_id;
+          if (linked != null) searchParts.push(`#${linked}`, String(linked));
+        }
+      }
+
+      this.eventIndex[i] = {
+        idx: i,
+        seq: ev.seq ?? i + 1,
+        tUs,
+        surfaceId: sid,
+        kind: ev.kind || "unknown",
+        category,
+        source: src,
+        code,
+        namespace,
+        request,
+        nodeId: rawNodeId,
+        testIdCode,
+        reason,
+        summary,
+        searchText: searchParts.join(" ").toLowerCase(),
+      };
     }
 
     for (const g of activeGapBySurface.values()) {
@@ -4733,6 +5355,16 @@ ${shellHtml}
 
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+const EVENT_ROW_HEIGHT = 44;
+const EVENT_OVERSCAN = 6;
+
+const EVENT_CATEGORY_META = Object.freeze({
+  interaction: { label: "交互", short: "INT" },
+  structural: { label: "结构", short: "STR" },
+  probe: { label: "探针", short: "L2" },
+  mark: { label: "标记", short: "MRK" },
+  gap: { label: "缺口", short: "GAP" },
+});
 
 function el(tag, className = "", text = null) {
   const node = document.createElement(tag);
@@ -4832,6 +5464,15 @@ class ReplayApp {
     this.treeFilter = "all";
     this.treeQuery = "";
     this.collapsedNodes = new Set();
+    this.eventsQuery = "";
+    this.eventsFilterCategories = new Set();
+    this.eventsFilterSources = new Set();
+    this.eventsFilterSurfaces = new Set();
+    this.eventsAutoFollow = true;
+    this.filteredEvents = [];
+    this._eventsRenderVersion = 0;
+    this._eventsRenderedState = null;
+    this._eventsScrollRaf = null;
     this.treeDom = null;
     this.skipInactive = true;
     this.speed = 1;
@@ -4866,8 +5507,11 @@ class ReplayApp {
       btnTrails: document.getElementById("btn-trails"),
       tabInspector: document.getElementById("tab-inspector"),
       tabTree: document.getElementById("tab-tree"),
+      tabEvents: document.getElementById("tab-events"),
       treeCountBadge: document.getElementById("tree-count-badge"),
+      eventsCountBadge: document.getElementById("events-count-badge"),
       inspectorScroll: document.getElementById("inspector-scroll"),
+      eventsPane: document.getElementById("events-pane"),
       btnPlay: document.getElementById("btn-play"),
       btnSpeed05: document.getElementById("btn-speed-05"),
       btnSpeed1: document.getElementById("btn-speed-1"),
@@ -4887,6 +5531,7 @@ class ReplayApp {
     };
 
     this._syncThemeButtonLabel();
+    this._initEventsPane();
     this._bindEvents();
     this._loadEmbeddedDemos();
   }
@@ -4979,8 +5624,15 @@ class ReplayApp {
       this.engine = null;
       this.activeSessionKey = null;
       this.selectedNodeId = null;
+      this.eventsQuery = "";
+      this.eventsFilterCategories.clear();
+      this.eventsFilterSources.clear();
+      this.eventsFilterSurfaces.clear();
+      if (this.eventsDom?.searchInput) this.eventsDom.searchInput.value = "";
       this.collapsedNodes.clear();
       this._showError(null);
+      this._rebuildEventsFilterControls();
+      this._recomputeFilteredEvents();
       this._renderAll();
       this._renderTracks();
     });
@@ -5015,6 +5667,12 @@ class ReplayApp {
 
     this.dom.tabInspector.addEventListener("click", () => this.setInspectorTab("inspector"));
     this.dom.tabTree.addEventListener("click", () => this.setInspectorTab("tree"));
+    this.dom.tabEvents.addEventListener("click", () => this.setInspectorTab("events"));
+    window.addEventListener("resize", () => {
+      if (this.activeInspectorTab === "events") {
+        this._renderEventsVirtualSlice(true);
+      }
+    });
 
     this.dom.btnPlay.addEventListener("click", () => {
       if (this.playing) this.stopPlayback();
@@ -5129,6 +5787,14 @@ class ReplayApp {
 
     this.currentIdx = this.engine.defaultStartIndex();
     this.playClockUs = this.engine.eventDisplayUs[this.currentIdx] ?? this.engine.startUs;
+    this.eventsQuery = "";
+    this.eventsFilterCategories.clear();
+    this.eventsFilterSources.clear();
+    this.eventsFilterSurfaces.clear();
+    if (this.eventsDom?.searchInput) this.eventsDom.searchInput.value = "";
+    if (this.eventsDom?.viewport) this.eventsDom.viewport.scrollTop = 0;
+    this._rebuildEventsFilterControls();
+    this._recomputeFilteredEvents();
     this._renderTracks();
     this._renderAll();
   }
@@ -5154,10 +5820,24 @@ class ReplayApp {
     this.activeInspectorTab = tab;
     this.dom.tabInspector.classList.toggle("is-active", tab === "inspector");
     this.dom.tabTree.classList.toggle("is-active", tab === "tree");
+    this.dom.tabEvents.classList.toggle("is-active", tab === "events");
     this.dom.tabInspector.setAttribute("aria-selected", String(tab === "inspector"));
     this.dom.tabTree.setAttribute("aria-selected", String(tab === "tree"));
+    this.dom.tabEvents.setAttribute("aria-selected", String(tab === "events"));
     this.dom.inspectorScroll.classList.toggle("is-tree-mode", tab === "tree");
-    this._renderInspector();
+
+    const isEvents = tab === "events";
+    this.dom.inspectorScroll.hidden = isEvents;
+    this.dom.eventsPane.hidden = !isEvents;
+
+    if (isEvents) {
+      this._renderEventsVirtualSlice(true);
+      if (this.eventsAutoFollow) {
+        this._scrollActiveEventIntoView();
+      }
+    } else {
+      this._renderInspector();
+    }
   }
 
   selectNode(nodeId) {
@@ -5793,12 +6473,20 @@ class ReplayApp {
     if (!this.engine) {
       this.treeDom = null;
       clear(this.dom.inspectorScroll);
+      this.dom.treeCountBadge.textContent = "0";
+      this._updateEventsCountBadge();
       return;
     }
 
     const snap = this.engine.stateAtIndex(this.currentIdx, this.activeSurfaceId);
     const layout = computeLayout(snap);
     this.dom.treeCountBadge.textContent = String(layout.items.length);
+    this._updateEventsCountBadge();
+
+    if (this.activeInspectorTab === "events") {
+      this._syncEventsActiveRow(this.eventsAutoFollow);
+      return;
+    }
 
     if (isTreeMode) {
       this._renderTreeTab(snap, layout);
@@ -5912,18 +6600,437 @@ class ReplayApp {
       this.dom.inspectorScroll.appendChild(pCard);
     }
 
-    // Concurrent Request Marks Card
+    // Concurrent Request Marks Card (clickable mark jump buttons)
     if (this.engine.requestThreads.size > 0) {
       const reqCard = el("div", "inspector-card");
+      reqCard.id = "request-threads-card";
       reqCard.appendChild(el("div", "card-title", "并发业务请求轨 (Marks)"));
       for (const [reqId, marks] of this.engine.requestThreads.entries()) {
-        const row = el("div", "kv-row");
+        const row = el("div", "kv-row request-marks-row");
         row.appendChild(el("span", "kv-label", `Request #${reqId}`));
-        row.appendChild(el("span", "kv-val", marks.map((m) => m.code).join(" → ")));
+        const flow = el("div", "request-marks-flow");
+        marks.forEach((m, i) => {
+          if (i > 0) {
+            flow.appendChild(el("span", "mark-arrow", "→"));
+          }
+          const btn = el("button", `mark-jump-btn${m.idx === this.currentIdx ? " is-active" : ""}`, m.code);
+          btn.type = "button";
+          btn.dataset.markIdx = String(m.idx);
+          btn.dataset.requestId = String(reqId);
+          btn.dataset.markCode = String(m.code);
+          btn.dataset.surfaceId = String(m.surfaceId);
+          const timeLabel = this.engine.isOrdinalOnly
+            ? `step ${m.idx + 1}`
+            : formatSec(m.tUs, this.engine.startUs);
+          btn.title = `跳转至 #${m.seq} (${timeLabel}) · s${m.surfaceId} · ${m.namespace}.${m.code}`;
+          btn.addEventListener("click", () => {
+            this.stopPlayback();
+            if (
+              m.surfaceId != null &&
+              m.surfaceId !== this.activeSurfaceId &&
+              this.engine.surfaceDescriptors.has(m.surfaceId)
+            ) {
+              this.selectSurface(m.surfaceId);
+            }
+            this.seekToIndex(m.idx);
+          });
+          flow.appendChild(btn);
+        });
+        row.appendChild(flow);
         reqCard.appendChild(row);
       }
       this.dom.inspectorScroll.appendChild(reqCard);
     }
+  }
+
+  _initEventsPane() {
+    const pane = this.dom.eventsPane;
+    if (!pane) return;
+    clear(pane);
+
+    const controls = el("div", "events-controls");
+
+    const searchRow = el("div", "events-search-row");
+    const searchInput = el("input", "events-search-input");
+    searchInput.id = "events-search-input";
+    searchInput.type = "search";
+    searchInput.placeholder = "搜索 seq / kind / source / code / nodeId / testID / reason...";
+    searchInput.setAttribute("aria-label", "搜索事件");
+    searchInput.addEventListener("input", () => {
+      this.eventsQuery = searchInput.value;
+      if (this.eventsDom?.viewport) this.eventsDom.viewport.scrollTop = 0;
+      this._recomputeFilteredEvents();
+    });
+    searchRow.appendChild(searchInput);
+    controls.appendChild(searchRow);
+
+    const catGroup = el("div", "events-filter-group");
+    catGroup.id = "events-category-filters";
+    controls.appendChild(catGroup);
+
+    const sourceGroup = el("div", "events-filter-group");
+    sourceGroup.id = "events-source-filters";
+    controls.appendChild(sourceGroup);
+
+    const surfaceGroup = el("div", "events-filter-group");
+    surfaceGroup.id = "events-surface-filters";
+    controls.appendChild(surfaceGroup);
+
+    const metaBar = el("div", "events-meta-bar");
+    const matchCountEl = el("span", "", "0 条事件");
+    matchCountEl.id = "events-match-count";
+    metaBar.appendChild(matchCountEl);
+
+    const metaActions = el("div", "events-meta-actions");
+    const btnReset = el("button", "events-mini-btn", "重置");
+    btnReset.id = "btn-events-reset";
+    btnReset.type = "button";
+    btnReset.hidden = true;
+    btnReset.addEventListener("click", () => {
+      this.eventsQuery = "";
+      this.eventsFilterCategories.clear();
+      this.eventsFilterSources.clear();
+      this.eventsFilterSurfaces.clear();
+      searchInput.value = "";
+      if (this.eventsDom?.viewport) this.eventsDom.viewport.scrollTop = 0;
+      this._syncEventsFilterPillStates();
+      this._recomputeFilteredEvents();
+    });
+    metaActions.appendChild(btnReset);
+
+    const btnAutoFollow = el("button", `events-mini-btn${this.eventsAutoFollow ? " is-active" : ""}`, "自动跟随");
+    btnAutoFollow.id = "btn-events-autofollow";
+    btnAutoFollow.type = "button";
+    btnAutoFollow.setAttribute("aria-pressed", String(this.eventsAutoFollow));
+    btnAutoFollow.addEventListener("click", () => {
+      this.eventsAutoFollow = !this.eventsAutoFollow;
+      btnAutoFollow.classList.toggle("is-active", this.eventsAutoFollow);
+      btnAutoFollow.setAttribute("aria-pressed", String(this.eventsAutoFollow));
+      if (this.eventsAutoFollow) {
+        this._scrollActiveEventIntoView();
+      }
+    });
+    metaActions.appendChild(btnAutoFollow);
+    metaBar.appendChild(metaActions);
+    controls.appendChild(metaBar);
+
+    const viewport = el("div", "events-list-viewport");
+    viewport.id = "events-list-viewport";
+    const spacer = el("div", "events-list-spacer");
+    spacer.id = "events-list-spacer";
+    const items = el("div", "events-list-items");
+    items.id = "events-list-items";
+    spacer.appendChild(items);
+    viewport.appendChild(spacer);
+
+    viewport.addEventListener("scroll", () => {
+      if (this._eventsScrollRaf != null) return;
+      this._eventsScrollRaf = requestAnimationFrame(() => {
+        this._eventsScrollRaf = null;
+        this._renderEventsVirtualSlice(false);
+      });
+    });
+
+    items.addEventListener("click", (e) => {
+      const row = e.target.closest(".event-row");
+      if (!row || !this.engine) return;
+      const idx = Number(row.dataset.eventIdx);
+      if (!Number.isFinite(idx) || idx < 0 || idx >= this.engine.events.length) return;
+      const entry = this.engine.eventIndex[idx];
+      this.stopPlayback();
+      if (
+        entry &&
+        entry.surfaceId != null &&
+        entry.surfaceId !== this.activeSurfaceId &&
+        this.engine.surfaceDescriptors.has(entry.surfaceId)
+      ) {
+        this.selectSurface(entry.surfaceId);
+      }
+      this.seekToIndex(idx);
+    });
+
+    pane.appendChild(controls);
+    pane.appendChild(viewport);
+
+    this.eventsDom = {
+      searchInput,
+      catGroup,
+      sourceGroup,
+      surfaceGroup,
+      matchCountEl,
+      btnReset,
+      btnAutoFollow,
+      viewport,
+      spacer,
+      items,
+    };
+  }
+
+  _rebuildEventsFilterControls() {
+    if (!this.eventsDom) return;
+    const { catGroup, sourceGroup, surfaceGroup } = this.eventsDom;
+    clear(catGroup);
+    clear(sourceGroup);
+    clear(surfaceGroup);
+
+    if (!this.engine) return;
+
+    // Category multi-select pills
+    catGroup.appendChild(el("span", "events-filter-label", "类型"));
+    for (const cat of EVENT_CATEGORIES) {
+      const count = this.engine.eventCategoryCounts?.[cat] ?? 0;
+      const meta = EVENT_CATEGORY_META[cat] || { label: cat, short: cat };
+      const btn = el("button", `events-filter-pill${this.eventsFilterCategories.has(cat) ? " is-active" : ""}`);
+      btn.type = "button";
+      btn.dataset.eventCategory = cat;
+      btn.setAttribute("aria-pressed", String(this.eventsFilterCategories.has(cat)));
+      btn.appendChild(el("span", "", meta.label));
+      btn.appendChild(el("span", "filter-pill-count", String(count)));
+      btn.addEventListener("click", () => {
+        if (this.eventsFilterCategories.has(cat)) this.eventsFilterCategories.delete(cat);
+        else this.eventsFilterCategories.add(cat);
+        if (this.eventsDom?.viewport) this.eventsDom.viewport.scrollTop = 0;
+        this._syncEventsFilterPillStates();
+        this._recomputeFilteredEvents();
+      });
+      catGroup.appendChild(btn);
+    }
+
+    // Source multi-select pills
+    const sources = [...this.engine.eventSourceCounts.keys()];
+    if (sources.length > 0) {
+      sourceGroup.style.display = "flex";
+      sourceGroup.appendChild(el("span", "events-filter-label", "来源"));
+      for (const src of sources) {
+        const count = this.engine.eventSourceCounts.get(src) ?? 0;
+        const info = sourceBadgeInfo(src);
+        const btn = el("button", `events-filter-pill${this.eventsFilterSources.has(src) ? " is-active" : ""}`);
+        btn.type = "button";
+        btn.dataset.eventSource = src;
+        btn.setAttribute("aria-pressed", String(this.eventsFilterSources.has(src)));
+        btn.appendChild(el("span", "", info.label));
+        btn.appendChild(el("span", "filter-pill-count", String(count)));
+        btn.addEventListener("click", () => {
+          if (this.eventsFilterSources.has(src)) this.eventsFilterSources.delete(src);
+          else this.eventsFilterSources.add(src);
+          if (this.eventsDom?.viewport) this.eventsDom.viewport.scrollTop = 0;
+          this._syncEventsFilterPillStates();
+          this._recomputeFilteredEvents();
+        });
+        sourceGroup.appendChild(btn);
+      }
+    } else {
+      sourceGroup.style.display = "none";
+    }
+
+    // Surface multi-select pills
+    const surfaceIds = [...new Set([...this.engine.surfaceIds, ...this.engine.eventSurfaceCounts.keys()])].sort(
+      (a, b) => a - b
+    );
+    if (surfaceIds.length > 0) {
+      surfaceGroup.style.display = "flex";
+      surfaceGroup.appendChild(el("span", "events-filter-label", "界面"));
+      for (const sid of surfaceIds) {
+        const count = this.engine.eventSurfaceCounts.get(sid) ?? 0;
+        const btn = el("button", `events-filter-pill${this.eventsFilterSurfaces.has(sid) ? " is-active" : ""}`);
+        btn.type = "button";
+        btn.dataset.eventSurface = String(sid);
+        btn.setAttribute("aria-pressed", String(this.eventsFilterSurfaces.has(sid)));
+        btn.appendChild(el("span", "", `s${sid}`));
+        btn.appendChild(el("span", "filter-pill-count", String(count)));
+        btn.addEventListener("click", () => {
+          if (this.eventsFilterSurfaces.has(sid)) this.eventsFilterSurfaces.delete(sid);
+          else this.eventsFilterSurfaces.add(sid);
+          if (this.eventsDom?.viewport) this.eventsDom.viewport.scrollTop = 0;
+          this._syncEventsFilterPillStates();
+          this._recomputeFilteredEvents();
+        });
+        surfaceGroup.appendChild(btn);
+      }
+    } else {
+      surfaceGroup.style.display = "none";
+    }
+  }
+
+  _syncEventsFilterPillStates() {
+    if (!this.eventsDom) return;
+    for (const btn of this.eventsDom.catGroup.querySelectorAll(".events-filter-pill")) {
+      const active = this.eventsFilterCategories.has(btn.dataset.eventCategory);
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    }
+    for (const btn of this.eventsDom.sourceGroup.querySelectorAll(".events-filter-pill")) {
+      const active = this.eventsFilterSources.has(btn.dataset.eventSource);
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    }
+    for (const btn of this.eventsDom.surfaceGroup.querySelectorAll(".events-filter-pill")) {
+      const active = this.eventsFilterSurfaces.has(Number(btn.dataset.eventSurface));
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    }
+  }
+
+  _hasActiveEventFilters() {
+    return (
+      this.eventsQuery.trim().length > 0 ||
+      this.eventsFilterCategories.size > 0 ||
+      this.eventsFilterSources.size > 0 ||
+      this.eventsFilterSurfaces.size > 0
+    );
+  }
+
+  _updateEventsCountBadge() {
+    if (!this.dom.eventsCountBadge) return;
+    const total = this.engine ? this.engine.eventIndex.length : 0;
+    const matched = this.filteredEvents.length;
+    if (this.engine && this._hasActiveEventFilters()) {
+      this.dom.eventsCountBadge.textContent = `${matched}/${total}`;
+    } else {
+      this.dom.eventsCountBadge.textContent = String(total);
+    }
+  }
+
+  _recomputeFilteredEvents() {
+    if (!this.engine) {
+      this.filteredEvents = [];
+    } else {
+      this.filteredEvents = filterEventIndex(this.engine.eventIndex, {
+        query: this.eventsQuery,
+        categories: this.eventsFilterCategories,
+        sources: this.eventsFilterSources,
+        surfaces: this.eventsFilterSurfaces,
+      });
+    }
+    this._eventsRenderVersion += 1;
+    this._eventsRenderedState = null;
+
+    if (this.eventsDom) {
+      const total = this.engine ? this.engine.eventIndex.length : 0;
+      const matched = this.filteredEvents.length;
+      this.eventsDom.matchCountEl.textContent = this._hasActiveEventFilters()
+        ? `匹配 ${matched} / ${total} 条事件`
+        : `共 ${total} 条事件`;
+      this.eventsDom.btnReset.hidden = !this._hasActiveEventFilters();
+      this.eventsDom.spacer.style.height = `${matched * EVENT_ROW_HEIGHT}px`;
+    }
+    this._updateEventsCountBadge();
+    if (this.activeInspectorTab === "events") {
+      this._renderEventsVirtualSlice(true);
+    }
+  }
+
+  _findFilteredEventPos(eventIdx) {
+    const list = this.filteredEvents;
+    let lo = 0;
+    let hi = list.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const cur = list[mid].idx;
+      if (cur === eventIdx) return mid;
+      if (cur < eventIdx) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    return -1;
+  }
+
+  _scrollActiveEventIntoView() {
+    if (!this.eventsDom || !this.engine || this.activeInspectorTab !== "events") return;
+    const pos = this._findFilteredEventPos(this.currentIdx);
+    if (pos < 0) return;
+    const vp = this.eventsDom.viewport;
+    const vpH = vp.clientHeight || 360;
+    const rowTop = pos * EVENT_ROW_HEIGHT;
+    const rowBottom = rowTop + EVENT_ROW_HEIGHT;
+    if (rowTop < vp.scrollTop || rowBottom > vp.scrollTop + vpH) {
+      vp.scrollTop = Math.max(0, rowTop - Math.floor((vpH - EVENT_ROW_HEIGHT) / 2));
+      this._renderEventsVirtualSlice(true);
+    }
+  }
+
+  _syncEventsActiveRow(shouldAutoFollow) {
+    if (!this.eventsDom || this.activeInspectorTab !== "events") return;
+    if (shouldAutoFollow) {
+      this._scrollActiveEventIntoView();
+    }
+    const rows = this.eventsDom.items.querySelectorAll(".event-row");
+    for (const row of rows) {
+      row.classList.toggle("is-active", Number(row.dataset.eventIdx) === this.currentIdx);
+    }
+  }
+
+  _renderEventsVirtualSlice(force = false) {
+    if (!this.eventsDom) return;
+    const { viewport, spacer, items } = this.eventsDom;
+    const list = this.filteredEvents;
+    spacer.style.height = `${list.length * EVENT_ROW_HEIGHT}px`;
+
+    if (list.length === 0) {
+      if (force || this._eventsRenderedState?.empty !== true) {
+        clear(items);
+        items.style.transform = "translateY(0px)";
+        items.appendChild(
+          el("div", "events-empty-state", this.engine ? "无匹配事件，请调整搜索关键词或筛选条件。" : "未加载会话")
+        );
+        this._eventsRenderedState = { empty: true, version: this._eventsRenderVersion };
+      }
+      return;
+    }
+
+    const vpH = viewport.clientHeight || 400;
+    const scrollTop = viewport.scrollTop;
+    const start = Math.max(0, Math.floor(scrollTop / EVENT_ROW_HEIGHT) - EVENT_OVERSCAN);
+    const end = Math.min(list.length, Math.ceil((scrollTop + vpH) / EVENT_ROW_HEIGHT) + EVENT_OVERSCAN);
+
+    if (
+      !force &&
+      this._eventsRenderedState &&
+      !this._eventsRenderedState.empty &&
+      this._eventsRenderedState.version === this._eventsRenderVersion &&
+      this._eventsRenderedState.start === start &&
+      this._eventsRenderedState.end === end
+    ) {
+      return;
+    }
+
+    this._eventsRenderedState = { empty: false, version: this._eventsRenderVersion, start, end };
+    items.style.transform = `translateY(${start * EVENT_ROW_HEIGHT}px)`;
+
+    const frag = document.createDocumentFragment();
+    const isOrdinal = this.engine?.isOrdinalOnly;
+    const startUs = this.engine?.startUs ?? 0;
+
+    for (let i = start; i < end; i += 1) {
+      const entry = list[i];
+      const row = el("button", `event-row${entry.idx === this.currentIdx ? " is-active" : ""}`);
+      row.type = "button";
+      row.dataset.eventIdx = String(entry.idx);
+      row.dataset.surfaceId = String(entry.surfaceId);
+      row.dataset.category = entry.category;
+      const timeText = isOrdinal ? `#${entry.idx + 1}` : formatSec(entry.tUs, startUs);
+      row.title = `#${entry.seq} · ${timeText} · s${entry.surfaceId} · ${entry.kind} (${entry.source})\n${entry.summary}`;
+
+      const top = el("div", "event-row-top");
+      top.appendChild(el("span", "event-row-time", timeText));
+      top.appendChild(
+        el("span", `event-surface-badge${entry.surfaceId > 1 ? " is-secondary" : ""}`, `s${entry.surfaceId}`)
+      );
+      const catMeta = EVENT_CATEGORY_META[entry.category] || { short: entry.category };
+      top.appendChild(el("span", `event-cat-badge event-cat-${entry.category}`, catMeta.short));
+      top.appendChild(el("span", "event-row-kind", entry.kind));
+      top.appendChild(el("span", "event-row-seq", `#${entry.seq}`));
+      row.appendChild(top);
+
+      const bottom = el("div", "event-row-bottom");
+      bottom.appendChild(el("span", "event-row-summary", entry.summary));
+      bottom.appendChild(el("span", "event-row-source", entry.source));
+      row.appendChild(bottom);
+
+      frag.appendChild(row);
+    }
+
+    clear(items);
+    items.appendChild(frag);
   }
 
   _ensureTreeDom() {

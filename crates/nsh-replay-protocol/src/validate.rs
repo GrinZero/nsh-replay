@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use thiserror::Error;
 
@@ -142,26 +142,79 @@ fn check_style(style: &NodeStyle, limit: f32, seq: u64) -> Result<(), Validation
     Ok(())
 }
 
-fn validate_tree_structure(
-    surface_id: u32,
-    parents: &BTreeMap<u32, Option<u32>>,
-    max_depth: usize,
-    seq: u64,
-) -> Result<usize, ValidationError> {
-    let mut deepest = 0usize;
-    for &id in parents.keys() {
-        let mut cursor = Some(id);
-        let mut depth = 0usize;
-        let mut visited = BTreeSet::new();
-        while let Some(curr) = cursor {
-            if !visited.insert(curr) {
-                return Err(ValidationError::CycleDetected {
-                    surface_id,
-                    id: curr,
-                    seq,
-                });
-            }
-            depth += 1;
+struct SurfaceTopology {
+    epoch: u32,
+    root: u32,
+    parents: HashMap<u32, Option<u32>>,
+    children: HashMap<u32, HashSet<u32>>,
+    depths: HashMap<u32, usize>,
+}
+
+impl SurfaceTopology {
+    fn new(epoch: u32, root: u32) -> Self {
+        let mut parents = HashMap::new();
+        parents.insert(root, None);
+        let mut depths = HashMap::new();
+        depths.insert(root, 1);
+        Self {
+            epoch,
+            root,
+            parents,
+            children: HashMap::new(),
+            depths,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.parents.len()
+    }
+
+    fn contains_node(&self, id: u32) -> bool {
+        self.parents.contains_key(&id)
+    }
+
+    fn reset_for_epoch(&mut self, epoch: u32) {
+        self.epoch = epoch;
+        self.parents.clear();
+        self.children.clear();
+        self.depths.clear();
+        self.parents.insert(self.root, None);
+        self.depths.insert(self.root, 1);
+    }
+
+    fn unlink_child(&mut self, parent: u32, child: u32) {
+        let remove_entry = if let Some(kids) = self.children.get_mut(&parent) {
+            kids.remove(&child);
+            kids.is_empty()
+        } else {
+            false
+        };
+        if remove_entry {
+            self.children.remove(&parent);
+        }
+    }
+
+    /// Inserts a node in O(1) when it has no known children, or attaches/reparents it in
+    /// O(D + subtree) when it already exists or is referenced as a dangling parent.
+    /// Returns `(max_affected_depth, node_count_delta)` where `node_count_delta` is `1` if
+    /// `node_id` was newly inserted and `0` if it already existed.
+    fn attach_or_reparent(
+        &mut self,
+        surface_id: u32,
+        node_id: u32,
+        new_parent: Option<u32>,
+        max_depth: usize,
+        seq: u64,
+    ) -> Result<(usize, isize), ValidationError> {
+        let old_parent_entry = self.parents.get(&node_id).copied();
+        let has_preexisting_children = self.children.contains_key(&node_id);
+
+        if old_parent_entry.is_none() && !has_preexisting_children {
+            // Fast path: genuinely new leaf node insertion in O(1).
+            let depth = match new_parent {
+                None => 1,
+                Some(pid) => self.depths.get(&pid).copied().unwrap_or(1) + 1,
+            };
             if depth > max_depth {
                 return Err(ValidationError::TreeDepthExceeded {
                     depth,
@@ -169,15 +222,274 @@ fn validate_tree_structure(
                     seq,
                 });
             }
-            cursor = parents.get(&curr).copied().flatten();
+            self.parents.insert(node_id, new_parent);
+            self.depths.insert(node_id, depth);
+            if let Some(pid) = new_parent {
+                self.children.entry(pid).or_default().insert(node_id);
+            }
+            return Ok((depth, 1));
         }
-        deepest = deepest.max(depth);
+
+        if let Some(old_parent) = old_parent_entry
+            && old_parent == new_parent
+        {
+            let depth = self.depths.get(&node_id).copied().unwrap_or(1);
+            return Ok((depth, 0));
+        }
+
+        // Reparenting an existing node — or materializing a previously dangling parent —
+        // can create a cycle through nodes that already reference `node_id` as their parent.
+        // Walk ancestors of new_parent in O(D) before mutating the topology.
+        if let Some(pid) = new_parent {
+            let mut cursor = Some(pid);
+            let mut steps = 0usize;
+            while let Some(curr) = cursor {
+                if curr == node_id {
+                    return Err(ValidationError::CycleDetected {
+                        surface_id,
+                        id: node_id,
+                        seq,
+                    });
+                }
+                steps += 1;
+                if steps > max_depth {
+                    break;
+                }
+                cursor = self.parents.get(&curr).copied().flatten();
+            }
+        }
+
+        let new_depth = match new_parent {
+            None => 1,
+            Some(pid) => self.depths.get(&pid).copied().unwrap_or(1) + 1,
+        };
+        if new_depth > max_depth {
+            return Err(ValidationError::TreeDepthExceeded {
+                depth: new_depth,
+                limit: max_depth,
+                seq,
+            });
+        }
+
+        if let Some(Some(old_pid)) = old_parent_entry {
+            self.unlink_child(old_pid, node_id);
+        }
+        if let Some(new_pid) = new_parent {
+            self.children.entry(new_pid).or_default().insert(node_id);
+        }
+        self.parents.insert(node_id, new_parent);
+        self.depths.insert(node_id, new_depth);
+
+        let mut deepest = new_depth;
+        if self.children.contains_key(&node_id) {
+            let mut stack = vec![(node_id, new_depth)];
+            while let Some((curr, curr_depth)) = stack.pop() {
+                if let Some(kids) = self.children.get(&curr) {
+                    let child_depth = curr_depth + 1;
+                    for &kid in kids {
+                        if child_depth > max_depth {
+                            return Err(ValidationError::TreeDepthExceeded {
+                                depth: child_depth,
+                                limit: max_depth,
+                                seq,
+                            });
+                        }
+                        self.depths.insert(kid, child_depth);
+                        if child_depth > deepest {
+                            deepest = child_depth;
+                        }
+                        if self.children.contains_key(&kid) {
+                            stack.push((kid, child_depth));
+                        }
+                    }
+                }
+            }
+        }
+
+        let delta = if old_parent_entry.is_some() { 0 } else { 1 };
+        Ok((deepest, delta))
     }
-    Ok(deepest)
+
+    /// Removes `node_id` and promotes its direct children to root (`parent = None`)
+    /// in O(deg + subtree), updating cached depths for the orphaned subtrees.
+    /// Returns `true` if `node_id` existed in `parents`.
+    fn remove_node(&mut self, node_id: u32) -> bool {
+        let removed = self.parents.remove(&node_id);
+        if let Some(old_parent) = removed {
+            self.depths.remove(&node_id);
+            if let Some(pid) = old_parent {
+                self.unlink_child(pid, node_id);
+            }
+        }
+
+        if let Some(orphans) = self.children.remove(&node_id) {
+            let mut stack: Vec<(u32, usize)> = Vec::new();
+            for child in orphans {
+                if let Some(p) = self.parents.get_mut(&child) {
+                    *p = None;
+                    self.depths.insert(child, 1);
+                    if self.children.contains_key(&child) {
+                        stack.push((child, 1));
+                    }
+                }
+            }
+            while let Some((curr, curr_depth)) = stack.pop() {
+                if let Some(kids) = self.children.get(&curr) {
+                    let child_depth = curr_depth + 1;
+                    for &kid in kids {
+                        self.depths.insert(kid, child_depth);
+                        if self.children.contains_key(&kid) {
+                            stack.push((kid, child_depth));
+                        }
+                    }
+                }
+            }
+        }
+
+        removed.is_some()
+    }
+
+    /// Unchecked parent update for `TraceBatch` ops (validated once at batch end via
+    /// `rebuild_and_validate_depths`). Returns `1` if `child` was newly inserted, `0` otherwise.
+    fn set_parent_unchecked(&mut self, child: u32, new_parent: Option<u32>) -> isize {
+        match self.parents.get(&child).copied() {
+            Some(old_parent) => {
+                if old_parent != new_parent {
+                    if let Some(old_pid) = old_parent {
+                        self.unlink_child(old_pid, child);
+                    }
+                    if let Some(new_pid) = new_parent {
+                        self.children.entry(new_pid).or_default().insert(child);
+                    }
+                    self.parents.insert(child, new_parent);
+                }
+                0
+            }
+            None => {
+                self.parents.insert(child, new_parent);
+                if let Some(new_pid) = new_parent {
+                    self.children.entry(new_pid).or_default().insert(child);
+                }
+                1
+            }
+        }
+    }
+
+    /// Unchecked detachment for `OpV3::Remove` inside a `TraceBatch`.
+    fn detach_unchecked(&mut self, id: u32) {
+        if let Some(old_parent) = self.parents.get(&id).copied().flatten() {
+            self.unlink_child(old_parent, id);
+            self.parents.insert(id, None);
+        }
+    }
+
+    /// Unchecked deletion for `OpV3::Delete` inside a `TraceBatch` in O(deg).
+    /// Returns `true` if `id` existed in `parents`.
+    fn delete_unchecked(&mut self, id: u32) -> bool {
+        let removed = self.parents.remove(&id);
+        if let Some(old_parent) = removed {
+            self.depths.remove(&id);
+            if let Some(pid) = old_parent {
+                self.unlink_child(pid, id);
+            }
+        }
+        if let Some(orphans) = self.children.remove(&id) {
+            for child in orphans {
+                if let Some(p) = self.parents.get_mut(&child) {
+                    *p = None;
+                }
+            }
+        }
+        removed.is_some()
+    }
+
+    /// Replaces topology from a `Keyframe` snapshot in O(M).
+    fn load_from_nodes<I>(&mut self, nodes: I)
+    where
+        I: IntoIterator<Item = (u32, Option<u32>)>,
+    {
+        self.parents.clear();
+        self.children.clear();
+        self.depths.clear();
+        for (id, parent) in nodes {
+            self.parents.insert(id, parent);
+            if let Some(pid) = parent {
+                self.children.entry(pid).or_default().insert(id);
+            }
+        }
+    }
+
+    /// O(M) iterative 3-color memoized DFS with zero per-node set allocations.
+    /// Uses `self.depths` directly as the color/memo table:
+    /// - absent: unvisited (white)
+    /// - `0`: on current path (gray)
+    /// - `>= 1`: finalized depth (black)
+    fn rebuild_and_validate_depths(
+        &mut self,
+        surface_id: u32,
+        max_depth: usize,
+        seq: u64,
+    ) -> Result<usize, ValidationError> {
+        self.depths.clear();
+        self.depths.reserve(self.parents.len());
+        let mut path: Vec<u32> = Vec::new();
+        let mut deepest = 0usize;
+
+        for &start_id in self.parents.keys() {
+            if self.depths.contains_key(&start_id) {
+                continue;
+            }
+            path.clear();
+            let mut cursor = Some(start_id);
+            let mut base_depth = 0usize;
+
+            while let Some(curr) = cursor {
+                if let Some(&state) = self.depths.get(&curr) {
+                    if state == 0 {
+                        return Err(ValidationError::CycleDetected {
+                            surface_id,
+                            id: curr,
+                            seq,
+                        });
+                    }
+                    base_depth = state;
+                    break;
+                }
+                if let Some(&parent_opt) = self.parents.get(&curr) {
+                    self.depths.insert(curr, 0);
+                    path.push(curr);
+                    cursor = parent_opt;
+                } else {
+                    // Dangling parent reference terminates after counting 1 hop, matching
+                    // the original parent-pointer walk semantics.
+                    base_depth = 1;
+                    break;
+                }
+            }
+
+            for &node in path.iter().rev() {
+                base_depth += 1;
+                if base_depth > max_depth {
+                    return Err(ValidationError::TreeDepthExceeded {
+                        depth: base_depth,
+                        limit: max_depth,
+                        seq,
+                    });
+                }
+                self.depths.insert(node, base_depth);
+                if base_depth > deepest {
+                    deepest = base_depth;
+                }
+            }
+        }
+
+        Ok(deepest)
+    }
 }
 
 fn validate_surface_mirror_state(
     state: &SurfaceMirrorState,
+    topology: &mut SurfaceTopology,
     limits: ImportLimits,
     seq: u64,
 ) -> Result<usize, ValidationError> {
@@ -189,21 +501,20 @@ fn validate_surface_mirror_state(
         });
     }
     check_viewport(&state.viewport, limits.max_coord_abs, seq)?;
-    let mut parents = BTreeMap::new();
-    for (&id, node) in &state.nodes {
+    for node in state.nodes.values() {
         for &c in &node.frame {
             check_coord(c, limits.max_coord_abs, seq)?;
         }
         check_style(&node.style, limits.max_coord_abs, seq)?;
         if let Some(inp) = &node.input_state
             && (inp.redacted || inp.secure || inp.ime_composing)
-                && (inp.char_len.is_some() || inp.state_bucket.is_some())
-            {
-                return Err(ValidationError::SensitiveInputLengthLeak { seq });
-            }
-        parents.insert(id, node.parent);
+            && (inp.char_len.is_some() || inp.state_bucket.is_some())
+        {
+            return Err(ValidationError::SensitiveInputLengthLeak { seq });
+        }
     }
-    validate_tree_structure(state.surface_id, &parents, limits.max_tree_depth, seq)
+    topology.load_from_nodes(state.nodes.iter().map(|(&id, n)| (id, n.parent)));
+    topology.rebuild_and_validate_depths(state.surface_id, limits.max_tree_depth, seq)
 }
 
 /// Parses and validates JSON trace bytes. Supports `.nshr` v3.0 natively and safely upgrades
@@ -280,14 +591,20 @@ pub fn validate_trace_file(
         });
     }
 
-    type SurfaceTopologyState = (u32, u32, BTreeMap<u32, Option<u32>>);
-    // Per-surface partitioned topology state: surface_id -> (active_epoch, root_id, parents map)
-    let mut surface_states: BTreeMap<u32, SurfaceTopologyState> = BTreeMap::new();
+    // Per-surface partitioned topology state with cached depths and children map.
+    let mut surface_states: BTreeMap<u32, SurfaceTopology> = BTreeMap::new();
+    let mut total_nodes: usize = 0;
     for (&sid, desc) in &trace.surfaces {
         check_viewport(&desc.viewport, limits.max_coord_abs, 0)?;
-        let mut parents = BTreeMap::new();
-        parents.insert(desc.root, None);
-        surface_states.insert(sid, (0, desc.root, parents));
+        surface_states.insert(sid, SurfaceTopology::new(0, desc.root));
+        total_nodes += 1;
+    }
+    if total_nodes > limits.max_nodes {
+        return Err(ValidationError::NodeCountExceeded {
+            actual: total_nodes,
+            limit: limits.max_nodes,
+            seq: 0,
+        });
     }
 
     let mut prev_seq = 0u64;
@@ -307,16 +624,27 @@ pub fn validate_trace_file(
         }
         prev_seq = seq;
 
+        let is_new_surface = !surface_states.contains_key(&sid);
+        if is_new_surface {
+            let next_total = total_nodes + 1;
+            if next_total > limits.max_nodes {
+                return Err(ValidationError::NodeCountExceeded {
+                    actual: next_total,
+                    limit: limits.max_nodes,
+                    seq,
+                });
+            }
+        }
         let entry = surface_states.entry(sid).or_insert_with(|| {
-            let mut p = BTreeMap::new();
-            p.insert(0, None);
-            (0, 0, p)
+            total_nodes += 1;
+            SurfaceTopology::new(0, 0)
         });
+        max_nodes_seen = max_nodes_seen.max(total_nodes);
 
-        if ev.base.epoch > entry.0 {
-            entry.0 = ev.base.epoch;
-            entry.2.clear();
-            entry.2.insert(entry.1, None);
+        if ev.base.epoch > entry.epoch {
+            total_nodes -= entry.len();
+            entry.reset_for_epoch(ev.base.epoch);
+            total_nodes += entry.len();
         }
 
         match &ev.payload {
@@ -342,7 +670,7 @@ pub fn validate_trace_file(
                             seq,
                         });
                     }
-                    if !entry.2.contains_key(pid) {
+                    if !entry.contains_node(*pid) {
                         return Err(ValidationError::InvalidParentReference {
                             surface_id: sid,
                             parent: *pid,
@@ -351,22 +679,24 @@ pub fn validate_trace_file(
                         });
                     }
                 }
-                entry.2.insert(*node_id, *parent);
-                let total_nodes: usize = surface_states.values().map(|s| s.2.len()).sum();
-                if total_nodes > limits.max_nodes {
+                let is_new = !entry.contains_node(*node_id);
+                let next_total = total_nodes + usize::from(is_new);
+                if next_total > limits.max_nodes {
                     return Err(ValidationError::NodeCountExceeded {
-                        actual: total_nodes,
+                        actual: next_total,
                         limit: limits.max_nodes,
                         seq,
                     });
                 }
-                max_nodes_seen = max_nodes_seen.max(total_nodes);
-                let depth = validate_tree_structure(
+                let (depth, delta) = entry.attach_or_reparent(
                     sid,
-                    &surface_states[&sid].2,
+                    *node_id,
+                    *parent,
                     limits.max_tree_depth,
                     seq,
                 )?;
+                total_nodes = (total_nodes as isize + delta) as usize;
+                max_nodes_seen = max_nodes_seen.max(total_nodes);
                 max_depth_seen = max_depth_seen.max(depth);
             }
             EventPayloadV3::UpdateNode {
@@ -398,7 +728,7 @@ pub fn validate_trace_file(
                                 seq,
                             });
                         }
-                        if !entry.2.contains_key(pid) {
+                        if !entry.contains_node(*pid) {
                             return Err(ValidationError::InvalidParentReference {
                                 surface_id: sid,
                                 parent: *pid,
@@ -407,22 +737,30 @@ pub fn validate_trace_file(
                             });
                         }
                     }
-                    entry.2.insert(*node_id, *new_p_opt);
-                    let depth = validate_tree_structure(
+                    let is_new = !entry.contains_node(*node_id);
+                    let next_total = total_nodes + usize::from(is_new);
+                    if next_total > limits.max_nodes {
+                        return Err(ValidationError::NodeCountExceeded {
+                            actual: next_total,
+                            limit: limits.max_nodes,
+                            seq,
+                        });
+                    }
+                    let (depth, delta) = entry.attach_or_reparent(
                         sid,
-                        &surface_states[&sid].2,
+                        *node_id,
+                        *new_p_opt,
                         limits.max_tree_depth,
                         seq,
                     )?;
+                    total_nodes = (total_nodes as isize + delta) as usize;
+                    max_nodes_seen = max_nodes_seen.max(total_nodes);
                     max_depth_seen = max_depth_seen.max(depth);
                 }
             }
             EventPayloadV3::UnregisterNode { node_id, .. } => {
-                entry.2.remove(node_id);
-                for p in entry.2.values_mut() {
-                    if *p == Some(*node_id) {
-                        *p = None;
-                    }
+                if entry.remove_node(*node_id) {
+                    total_nodes -= 1;
                 }
             }
             EventPayloadV3::ViewportInsets { viewport } => {
@@ -502,15 +840,15 @@ pub fn validate_trace_file(
                     match op {
                         OpV3::Create { id, .. } => {
                             topology_changed = true;
-                            if entry.2.contains_key(id) && *id != entry.1 {
+                            if entry.contains_node(*id) && *id != entry.root {
                                 return Err(ValidationError::DuplicateActiveNode {
                                     surface_id: sid,
                                     id: *id,
                                     seq,
                                 });
                             }
-                            entry.2.insert(*id, None);
-                            let total_nodes: usize = entry.2.len();
+                            let delta = entry.set_parent_unchecked(*id, None);
+                            total_nodes = (total_nodes as isize + delta) as usize;
                             if total_nodes > limits.max_nodes {
                                 return Err(ValidationError::NodeCountExceeded {
                                     actual: total_nodes,
@@ -529,21 +867,25 @@ pub fn validate_trace_file(
                                     seq,
                                 });
                             }
-                            entry.2.insert(*child, Some(*parent));
+                            let delta = entry.set_parent_unchecked(*child, Some(*parent));
+                            total_nodes = (total_nodes as isize + delta) as usize;
+                            if total_nodes > limits.max_nodes {
+                                return Err(ValidationError::NodeCountExceeded {
+                                    actual: total_nodes,
+                                    limit: limits.max_nodes,
+                                    seq,
+                                });
+                            }
+                            max_nodes_seen = max_nodes_seen.max(total_nodes);
                         }
                         OpV3::Remove { id } => {
                             topology_changed = true;
-                            if let Some(p) = entry.2.get_mut(id) {
-                                *p = None;
-                            }
+                            entry.detach_unchecked(*id);
                         }
                         OpV3::Delete { id } => {
                             topology_changed = true;
-                            entry.2.remove(id);
-                            for p in entry.2.values_mut() {
-                                if *p == Some(*id) {
-                                    *p = None;
-                                }
+                            if entry.delete_unchecked(*id) {
+                                total_nodes -= 1;
                             }
                         }
                         OpV3::Frame { x, y, w, h, .. } => {
@@ -606,20 +948,25 @@ pub fn validate_trace_file(
                     }
                 }
                 if topology_changed {
-                    let depth = validate_tree_structure(
-                        sid,
-                        &entry.2,
-                        limits.max_tree_depth,
-                        seq,
-                    )?;
+                    let depth =
+                        entry.rebuild_and_validate_depths(sid, limits.max_tree_depth, seq)?;
                     max_depth_seen = max_depth_seen.max(depth);
                 }
             }
             EventPayloadV3::Keyframe { state, .. } => {
-                let d = validate_surface_mirror_state(state, limits, seq)?;
+                let prev_len = entry.len();
+                let d = validate_surface_mirror_state(state, entry, limits, seq)?;
+                let next_total = total_nodes - prev_len + entry.len();
+                if next_total > limits.max_nodes {
+                    return Err(ValidationError::NodeCountExceeded {
+                        actual: next_total,
+                        limit: limits.max_nodes,
+                        seq,
+                    });
+                }
+                total_nodes = next_total;
                 max_depth_seen = max_depth_seen.max(d);
-                entry.2 = state.nodes.iter().map(|(&id, n)| (id, n.parent)).collect();
-                max_nodes_seen = max_nodes_seen.max(entry.2.len());
+                max_nodes_seen = max_nodes_seen.max(total_nodes);
             }
             EventPayloadV3::Gap { .. } => {
                 gap_count += 1;

@@ -1301,9 +1301,7 @@ class ReplayApp {
       resetBtn.addEventListener("click", () => {
         this.treeQuery = "";
         this.treeFilter = "all";
-        if (document.activeElement !== treeDom.searchInput) {
-          treeDom.searchInput.value = "";
-        }
+        treeDom.searchInput.value = "";
         this._renderInspector();
       });
       empty.appendChild(resetBtn);

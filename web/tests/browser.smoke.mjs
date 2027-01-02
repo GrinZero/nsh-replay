@@ -197,7 +197,11 @@ async function run() {
   assert.equal(emptyFocusCheck.value, "70_no_match_xyz");
   assert.equal(await page.locator("#tree-outline-list .tree-empty").isVisible(), true, "Empty state panel must be visible");
   assert.equal(await page.locator("#tree-outline-list .tree-row").count(), 0, "Zero tree rows expected for unmatched query");
-  await page.click("#tree-outline-list .tree-empty button");
+  await page.evaluate(() => {
+    const input = document.querySelector(".tree-search-input");
+    input.focus();
+    document.querySelector("#tree-outline-list .tree-empty button").click();
+  });
   await page.waitForTimeout(40);
   assert.equal(await searchInput.inputValue(), "", "Empty-state reset must clear search input");
   assert.equal(

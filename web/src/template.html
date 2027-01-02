@@ -71,16 +71,16 @@
     <footer class="timeline-pane">
       <div class="timeline-controls">
         <div class="ctrl-group">
-          <button id="btn-play" class="btn btn-primary" type="button">播放</button>
-          <button id="btn-speed-05" class="btn btn-ghost" type="button">0.5×</button>
-          <button id="btn-speed-1" class="btn btn-active" type="button">1×</button>
-          <button id="btn-speed-2" class="btn btn-ghost" type="button">2×</button>
-          <button id="btn-skip-inactive" class="btn btn-active" type="button">Skip Inactive</button>
+          <button id="btn-play" class="btn btn-primary" type="button" title="播放 / 暂停 (Space)">播放</button>
+          <button id="btn-speed-05" class="btn btn-ghost" type="button" title="0.5× 倍速 (1)">0.5×</button>
+          <button id="btn-speed-1" class="btn btn-active" type="button" title="1× 倍速 (2)">1×</button>
+          <button id="btn-speed-2" class="btn btn-ghost" type="button" title="2× 倍速 (3)">2×</button>
+          <button id="btn-skip-inactive" class="btn btn-active" type="button" title="跳过静默片段 (S)">Skip Inactive</button>
         </div>
         <div class="ctrl-group">
-          <button id="btn-prev-batch" class="btn" type="button">上一结构帧</button>
-          <button id="btn-next-batch" class="btn" type="button">下一结构帧</button>
-          <button id="btn-bookmark-jump" class="btn" type="button">跳转问题标记</button>
+          <button id="btn-prev-batch" class="btn" type="button" title="上一结构帧 (←)">上一结构帧</button>
+          <button id="btn-next-batch" class="btn" type="button" title="下一结构帧 (→)">下一结构帧</button>
+          <button id="btn-bookmark-jump" class="btn" type="button" title="跳转问题标记 (B)">跳转问题标记</button>
         </div>
         <div class="ctrl-group">
           <span id="time-readout" class="time-readout">0.00 s / 0.00 s</span>
@@ -88,7 +88,16 @@
         </div>
       </div>
 
-      <div id="tracks-wrap" class="tracks-wrap">
+      <div
+        id="tracks-wrap"
+        class="tracks-wrap"
+        tabindex="0"
+        role="slider"
+        aria-label="回放时间轴"
+        aria-valuemin="0"
+        aria-valuemax="0"
+        aria-valuenow="0"
+      >
         <div id="playhead-line" class="playhead-line"></div>
         <div class="track-row">
           <span class="track-label">交互 / 触摸轨</span>

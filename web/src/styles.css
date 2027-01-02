@@ -833,6 +833,36 @@ body {
   color: var(--accent);
 }
 
+.tree-badge.tone-red {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.tree-empty {
+  margin-top: 8px;
+  padding: 18px 14px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-strong);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.tree-empty-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.tree-empty-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
 .tree-selected-bar {
   flex-shrink: 0;
   padding: 9px 10px;

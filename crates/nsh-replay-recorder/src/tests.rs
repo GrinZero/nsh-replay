@@ -452,3 +452,106 @@ fn cross_platform_probe_coordinate_helpers_are_exact() {
         Some(2)
     );
 }
+
+#[test]
+fn start_capture_batch_reindex_preserves_privacy_and_register_node_redacts_consistently() {
+    let clock = Arc::new(ManualClock::new(100));
+    let cfg = RecorderConfig {
+        start_active: false,
+        standby_mode: StandbyMode::RegistryReady,
+        ..Default::default()
+    };
+    let rec = SessionRecorderV3::start_with_clock(cfg, clock.clone());
+
+    // Mount child #20 BEFORE its MaskSubtree parent #10 while recording is stopped.
+    rec.register_node(NodeRegistration {
+        own_privacy: Some(PrivacyLevel::SafeStatic),
+        ..simple_node(
+            1,
+            20,
+            Some(10),
+            ViewKindTag::Text,
+            [4.0, 4.0, 100.0, 20.0],
+            None,
+            Some("Send"),
+        )
+    });
+    rec.register_node(NodeRegistration {
+        own_privacy: Some(PrivacyLevel::MaskSubtree),
+        ..simple_node(
+            1,
+            10,
+            Some(0),
+            ViewKindTag::View,
+            [10.0, 20.0, 200.0, 80.0],
+            Some("vault-card"),
+            None,
+        )
+    });
+    // Also mount a SafeStatic node outside the masked subtree with an allowlisted label.
+    rec.register_node(NodeRegistration {
+        own_privacy: Some(PrivacyLevel::SafeStatic),
+        ..simple_node(
+            1,
+            30,
+            Some(0),
+            ViewKindTag::Button,
+            [10.0, 120.0, 80.0, 36.0],
+            Some("send-btn"),
+            Some("Send"),
+        )
+    });
+
+    // start_capture runs batch reindex_for_epoch and emits Keyframe for epoch 2.
+    let ep = rec.start_capture();
+    assert_eq!(ep, 2);
+
+    // Register a new active node with non-allowlisted text to verify single-pass redaction.
+    clock.advance_ms(10);
+    rec.register_node(NodeRegistration {
+        own_privacy: Some(PrivacyLevel::SafeStatic),
+        ..simple_node(
+            1,
+            31,
+            Some(0),
+            ViewKindTag::Text,
+            [10.0, 170.0, 120.0, 24.0],
+            None,
+            Some("Private user message"),
+        )
+    });
+
+    let trace = rec.finish().unwrap();
+    validate_trace_file(&trace, ImportLimits::default()).unwrap();
+
+    let kf = trace
+        .events
+        .iter()
+        .find_map(|ev| match &ev.payload {
+            EventPayloadV3::Keyframe { state, .. } if ev.base.epoch == 2 => Some(state),
+            _ => None,
+        })
+        .expect("epoch 2 keyframe must exist");
+
+    assert!(kf.nodes.contains_key(&10), "MaskSubtree root #10 must be present");
+    assert!(
+        !kf.nodes.contains_key(&20),
+        "MaskSubtree interior child #20 must be stripped after batch reindex"
+    );
+    assert_eq!(kf.nodes[&10].privacy, PrivacyLevel::MaskSubtree);
+    assert_eq!(kf.nodes[&30].privacy, PrivacyLevel::SafeStatic);
+    assert_eq!(kf.nodes[&30].text.as_deref(), Some("Send"));
+    assert!(!kf.nodes[&30].text_masked);
+
+    let reg31 = trace
+        .events
+        .iter()
+        .find_map(|ev| match &ev.payload {
+            EventPayloadV3::RegisterNode { node_id: 31, text, .. } => text.as_ref(),
+            _ => None,
+        })
+        .expect("active RegisterNode #31 must be emitted");
+    assert_eq!(reg31.display, "[MASKED]");
+    assert!(reg31.masked);
+    assert_eq!(reg31.char_len, None);
+}

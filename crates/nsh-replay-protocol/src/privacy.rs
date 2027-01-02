@@ -367,6 +367,16 @@ pub fn redact_pointer_coords(
     }
 }
 
+/// Input record for batch reindexing a `(surface_id, epoch)` in `SpatialPrivacyIndex`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BatchPrivacyNode {
+    pub node_id: u32,
+    pub parent: Option<u32>,
+    pub own_privacy: PrivacyLevel,
+    pub frame: [f32; 4],
+    pub scroll_offset: [f32; 2],
+}
+
 #[derive(Debug, Clone)]
 struct IndexedNode {
     parent: Option<u32>,
@@ -376,6 +386,32 @@ struct IndexedNode {
     scroll_offset: [f32; 2],
 }
 
+#[derive(Debug, Default, Clone)]
+struct SurfaceIndex {
+    nodes: BTreeMap<u32, IndexedNode>,
+    /// Reverse adjacency map: `parent_id -> child_ids`.
+    /// Invariant: for every `c` in `nodes` with `c.parent == Some(p)`, `c` appears
+    /// exactly once in `children[p]`, and no empty child vectors are retained.
+    children: BTreeMap<u32, Vec<u32>>,
+}
+
+impl SurfaceIndex {
+    fn attach_child(&mut self, parent_id: u32, child_id: u32) {
+        self.children.entry(parent_id).or_default().push(child_id);
+    }
+
+    fn detach_child(&mut self, parent_id: u32, child_id: u32) {
+        if let Some(list) = self.children.get_mut(&parent_id) {
+            if let Some(pos) = list.iter().position(|&id| id == child_id) {
+                list.swap_remove(pos);
+            }
+            if list.is_empty() {
+                self.children.remove(&parent_id);
+            }
+        }
+    }
+}
+
 /// Per-`(surface_id, epoch)` spatial privacy index.
 ///
 /// Guarantees that EVERY L1/L2 structural update, tap, touch, and pointer event goes through
@@ -383,12 +419,24 @@ struct IndexedNode {
 /// pollution and closing bypass paths.
 #[derive(Debug, Default, Clone)]
 pub struct SpatialPrivacyIndex {
-    surfaces: BTreeMap<(u32, u32), BTreeMap<u32, IndexedNode>>,
+    surfaces: BTreeMap<(u32, u32), SurfaceIndex>,
+    #[cfg(test)]
+    propagation_steps: usize,
 }
 
 impl SpatialPrivacyIndex {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn propagation_steps(&self) -> usize {
+        self.propagation_steps
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_propagation_steps(&mut self) {
+        self.propagation_steps = 0;
     }
 
     pub fn clear_surface_epoch(&mut self, surface_id: u32, epoch: u32) {
@@ -414,39 +462,181 @@ impl SpatialPrivacyIndex {
         own_privacy: PrivacyLevel,
         frame: [f32; 4],
     ) -> PrivacyLevel {
-        let map = self.surfaces.entry((surface_id, epoch)).or_default();
-        let parent_privacy = parent
-            .and_then(|pid| map.get(&pid))
-            .map(|n| n.effective_privacy)
-            .unwrap_or(PrivacyLevel::SafeStatic);
-        let effective = PrivacyLevel::inherit(parent_privacy, own_privacy);
-        let scroll_offset = map
-            .get(&node_id)
-            .map(|n| n.scroll_offset)
-            .unwrap_or([0.0, 0.0]);
-        map.insert(
-            node_id,
-            IndexedNode {
-                parent,
-                own_privacy,
-                effective_privacy: effective,
-                frame,
-                scroll_offset,
-            },
-        );
-        self.propagate_effective_privacy(surface_id, epoch);
-        self.surfaces
-            .get(&(surface_id, epoch))
-            .and_then(|m| m.get(&node_id))
-            .map(|n| n.effective_privacy)
-            .unwrap_or(effective)
+        let surface = self.surfaces.entry((surface_id, epoch)).or_default();
+
+        let (existed, old_parent, old_effective, scroll_offset) =
+            if let Some(prev) = surface.nodes.get(&node_id) {
+                (
+                    true,
+                    prev.parent,
+                    Some(prev.effective_privacy),
+                    prev.scroll_offset,
+                )
+            } else {
+                (false, None, None, [0.0, 0.0])
+            };
+
+        if existed {
+            if old_parent != parent {
+                if let Some(old_pid) = old_parent {
+                    surface.detach_child(old_pid, node_id);
+                }
+                if let Some(new_pid) = parent {
+                    surface.attach_child(new_pid, node_id);
+                }
+            }
+        } else if let Some(new_pid) = parent {
+            surface.attach_child(new_pid, node_id);
+        }
+
+        let has_children = surface.children.contains_key(&node_id);
+
+        // Compute effective privacy.
+        // Fast path (acyclic leaf or newly mounted node without self-loop): O(1) parent lookup.
+        // Cycle-safe path (existing node with children, or self-loop): zero-allocation Floyd walk
+        // so downgrades inside a parent cycle cannot remain stuck on stale cached values.
+        let mut steps = 0usize;
+        let effective = if has_children && (existed || parent == Some(node_id)) && parent.is_some()
+        {
+            // Temporarily insert with updated parent & own_privacy so the ancestor walk sees
+            // the new topology and own_privacy.
+            surface.nodes.insert(
+                node_id,
+                IndexedNode {
+                    parent,
+                    own_privacy,
+                    effective_privacy: own_privacy,
+                    frame,
+                    scroll_offset,
+                },
+            );
+            let (eff, walk_steps) = compute_effective_privacy_from_ancestors(&surface.nodes, node_id);
+            steps += walk_steps;
+            if let Some(n) = surface.nodes.get_mut(&node_id) {
+                n.effective_privacy = eff;
+            }
+            eff
+        } else {
+            let parent_privacy = parent
+                .filter(|&pid| pid != node_id)
+                .and_then(|pid| surface.nodes.get(&pid))
+                .map(|n| n.effective_privacy)
+                .unwrap_or(PrivacyLevel::SafeStatic);
+            let eff = PrivacyLevel::inherit(parent_privacy, own_privacy);
+            surface.nodes.insert(
+                node_id,
+                IndexedNode {
+                    parent,
+                    own_privacy,
+                    effective_privacy: eff,
+                    frame,
+                    scroll_offset,
+                },
+            );
+            eff
+        };
+
+        let needs_propagate = has_children
+            && match old_effective {
+                Some(prev_eff) => prev_eff != effective,
+                None => effective != PrivacyLevel::SafeStatic,
+            };
+
+        if needs_propagate {
+            steps += propagate_descendants(surface, node_id, effective);
+        }
+
+        #[cfg(test)]
+        {
+            self.propagation_steps += steps;
+        }
+        #[cfg(not(test))]
+        let _ = steps;
+
+        effective
+    }
+
+    /// Replaces all indexed nodes for `(surface_id, epoch)` in a single `O(M)` pass,
+    /// building the reverse `children` adjacency map and propagating `effective_privacy`
+    /// across all trees and cycles without per-node `BTreeSet` allocations.
+    pub fn reindex_surface_epoch<I>(&mut self, surface_id: u32, epoch: u32, nodes: I)
+    where
+        I: IntoIterator<Item = BatchPrivacyNode>,
+    {
+        let mut surface = SurfaceIndex::default();
+        for item in nodes {
+            surface.nodes.insert(
+                item.node_id,
+                IndexedNode {
+                    parent: item.parent,
+                    own_privacy: item.own_privacy,
+                    effective_privacy: item.own_privacy,
+                    frame: item.frame,
+                    scroll_offset: item.scroll_offset,
+                },
+            );
+        }
+
+        if surface.nodes.is_empty() {
+            self.surfaces.remove(&(surface_id, epoch));
+            return;
+        }
+
+        let mut stack: Vec<(u32, PrivacyLevel)> = Vec::new();
+        let mut resolved_count = 0usize;
+        let mut steps = 0usize;
+
+        for (&nid, node) in &surface.nodes {
+            if let Some(pid) = node.parent {
+                surface.children.entry(pid).or_default().push(nid);
+                if !surface.nodes.contains_key(&pid) {
+                    stack.push((nid, node.own_privacy));
+                    resolved_count += 1;
+                    steps += 1;
+                }
+            } else {
+                stack.push((nid, node.own_privacy));
+                resolved_count += 1;
+                steps += 1;
+            }
+        }
+
+        // Phase 1: Iterative top-down propagation from all roots (completes in O(M) for all trees).
+        while let Some((pid, parent_eff)) = stack.pop() {
+            let Some(child_ids) = surface.children.get(&pid) else {
+                continue;
+            };
+            for &cid in child_ids {
+                if let Some(child) = surface.nodes.get_mut(&cid) {
+                    let eff = PrivacyLevel::inherit(parent_eff, child.own_privacy);
+                    child.effective_privacy = eff;
+                    resolved_count += 1;
+                    steps += 1;
+                    stack.push((cid, eff));
+                }
+            }
+        }
+
+        // Phase 2: Only entered if parent cycles exist (unresolved components remain).
+        if resolved_count < surface.nodes.len() {
+            steps += resolve_cyclic_surface_in_linear_time(&mut surface.nodes);
+        }
+
+        self.surfaces.insert((surface_id, epoch), surface);
+
+        #[cfg(test)]
+        {
+            self.propagation_steps += steps;
+        }
+        #[cfg(not(test))]
+        let _ = steps;
     }
 
     pub fn update_frame(&mut self, surface_id: u32, epoch: u32, node_id: u32, frame: [f32; 4]) {
         if let Some(node) = self
             .surfaces
             .get_mut(&(surface_id, epoch))
-            .and_then(|m| m.get_mut(&node_id))
+            .and_then(|s| s.nodes.get_mut(&node_id))
         {
             node.frame = frame;
         }
@@ -462,22 +652,39 @@ impl SpatialPrivacyIndex {
         if let Some(node) = self
             .surfaces
             .get_mut(&(surface_id, epoch))
-            .and_then(|m| m.get_mut(&node_id))
+            .and_then(|s| s.nodes.get_mut(&node_id))
         {
             node.scroll_offset = scroll_offset;
         }
     }
 
     pub fn remove_node(&mut self, surface_id: u32, epoch: u32, node_id: u32) {
-        if let Some(map) = self.surfaces.get_mut(&(surface_id, epoch)) {
-            map.remove(&node_id);
+        let Some(surface) = self.surfaces.get_mut(&(surface_id, epoch)) else {
+            return;
+        };
+        let Some(removed) = surface.nodes.remove(&node_id) else {
+            return;
+        };
+        if let Some(old_pid) = removed.parent {
+            surface.detach_child(old_pid, node_id);
         }
+        let steps = if surface.children.contains_key(&node_id) {
+            propagate_descendants(surface, node_id, PrivacyLevel::SafeStatic)
+        } else {
+            0
+        };
+        #[cfg(test)]
+        {
+            self.propagation_steps += steps;
+        }
+        #[cfg(not(test))]
+        let _ = steps;
     }
 
     pub fn effective_privacy(&self, surface_id: u32, epoch: u32, node_id: u32) -> PrivacyLevel {
         self.surfaces
             .get(&(surface_id, epoch))
-            .and_then(|m| m.get(&node_id))
+            .and_then(|s| s.nodes.get(&node_id))
             .map(|n| n.effective_privacy)
             .unwrap_or(PrivacyLevel::MaskText)
     }
@@ -485,14 +692,14 @@ impl SpatialPrivacyIndex {
     /// Returns `true` if `node_id` is strictly an interior descendant of a `MaskSubtree` root
     /// (i.e. its parent already has `effective_privacy == MaskSubtree`).
     pub fn is_masked_subtree_interior(&self, surface_id: u32, epoch: u32, node_id: u32) -> bool {
-        let Some(map) = self.surfaces.get(&(surface_id, epoch)) else {
+        let Some(surface) = self.surfaces.get(&(surface_id, epoch)) else {
             return false;
         };
-        let Some(node) = map.get(&node_id) else {
+        let Some(node) = surface.nodes.get(&node_id) else {
             return false;
         };
         node.parent
-            .and_then(|pid| map.get(&pid))
+            .and_then(|pid| surface.nodes.get(&pid))
             .is_some_and(|p| p.effective_privacy == PrivacyLevel::MaskSubtree)
     }
 
@@ -506,7 +713,7 @@ impl SpatialPrivacyIndex {
         y: f32,
         target: Option<u32>,
     ) -> Option<(u32, [f32; 4])> {
-        let map = self.surfaces.get(&(surface_id, epoch))?;
+        let map = &self.surfaces.get(&(surface_id, epoch))?.nodes;
 
         // 1. Target-ancestor check (handles cases where coordinates are relative or shifted).
         if let Some(mut cur) = target {
@@ -604,30 +811,169 @@ impl SpatialPrivacyIndex {
         }
         Some([x, y, w, h])
     }
+}
 
-    fn propagate_effective_privacy(&mut self, surface_id: u32, epoch: u32) {
-        let Some(map) = self.surfaces.get_mut(&(surface_id, epoch)) else {
-            return;
+/// Zero-allocation cycle-safe ancestor walk using Floyd's tortoise-and-hare algorithm.
+/// Computes the exact maximum `own_privacy` across all ancestors reachable from `start_id`.
+fn compute_effective_privacy_from_ancestors(
+    nodes: &BTreeMap<u32, IndexedNode>,
+    start_id: u32,
+) -> (PrivacyLevel, usize) {
+    let Some(start) = nodes.get(&start_id) else {
+        return (PrivacyLevel::SafeStatic, 0);
+    };
+    let mut eff = start.own_privacy;
+    let mut steps = 1usize;
+    if eff == PrivacyLevel::MaskSubtree {
+        return (eff, steps);
+    }
+    let mut slow = start.parent;
+    let mut fast = start.parent;
+    while let Some(fid) = fast {
+        let Some(fnode) = nodes.get(&fid) else {
+            break;
         };
-        let ids: Vec<u32> = map.keys().copied().collect();
-        for id in ids {
-            let mut effective = PrivacyLevel::SafeStatic;
-            let mut cur = Some(id);
-            let mut visited = BTreeSet::new();
-            while let Some(nid) = cur {
-                if !visited.insert(nid) {
-                    break;
-                }
-                if let Some(n) = map.get(&nid) {
-                    effective = PrivacyLevel::inherit(effective, n.own_privacy);
-                    cur = n.parent;
-                } else {
-                    break;
-                }
+        eff = PrivacyLevel::inherit(eff, fnode.own_privacy);
+        steps += 1;
+        if eff == PrivacyLevel::MaskSubtree {
+            return (eff, steps);
+        }
+        fast = fnode.parent;
+        if let Some(fid2) = fast {
+            let Some(fnode2) = nodes.get(&fid2) else {
+                break;
+            };
+            eff = PrivacyLevel::inherit(eff, fnode2.own_privacy);
+            steps += 1;
+            if eff == PrivacyLevel::MaskSubtree {
+                return (eff, steps);
             }
-            if let Some(n) = map.get_mut(&id) {
-                n.effective_privacy = effective;
+            fast = fnode2.parent;
+        }
+        slow = slow.and_then(|sid| nodes.get(&sid)).and_then(|n| n.parent);
+        if slow.is_some() && slow == fast {
+            break;
+        }
+    }
+    (eff, steps)
+}
+
+/// Iteratively propagates `effective_privacy` downward from `start_id`, pruning any child
+/// whose `effective_privacy` did not change and guarding against parent cycles.
+fn propagate_descendants(
+    surface: &mut SurfaceIndex,
+    start_id: u32,
+    start_effective: PrivacyLevel,
+) -> usize {
+    let Some(initial_children) = surface.children.get(&start_id) else {
+        return 0;
+    };
+    if initial_children.is_empty() {
+        return 0;
+    }
+
+    let mut steps = 0usize;
+    let mut stack: Vec<(u32, PrivacyLevel)> = Vec::new();
+
+    for &cid in initial_children {
+        if cid == start_id {
+            continue;
+        }
+        steps += 1;
+        if let Some(child) = surface.nodes.get_mut(&cid) {
+            let new_eff = PrivacyLevel::inherit(start_effective, child.own_privacy);
+            if new_eff != child.effective_privacy {
+                child.effective_privacy = new_eff;
+                stack.push((cid, new_eff));
             }
         }
     }
+
+    while let Some((pid, parent_eff)) = stack.pop() {
+        let Some(child_ids) = surface.children.get(&pid) else {
+            continue;
+        };
+        for &cid in child_ids {
+            if cid == start_id {
+                continue;
+            }
+            steps += 1;
+            if let Some(child) = surface.nodes.get_mut(&cid) {
+                let new_eff = PrivacyLevel::inherit(parent_eff, child.own_privacy);
+                if new_eff != child.effective_privacy {
+                    child.effective_privacy = new_eff;
+                    stack.push((cid, new_eff));
+                }
+            }
+        }
+    }
+
+    steps
+}
+
+/// Linear-time 3-color parent-pointer resolver used only when a batch-reindexed surface
+/// contains parent cycles.
+fn resolve_cyclic_surface_in_linear_time(nodes: &mut BTreeMap<u32, IndexedNode>) -> usize {
+    // 0 = unvisited, 1 = on current path, 2 = resolved
+    let mut state: BTreeMap<u32, u8> = BTreeMap::new();
+    let mut path: Vec<u32> = Vec::new();
+    let ids: Vec<u32> = nodes.keys().copied().collect();
+    let mut steps = 0usize;
+
+    for id in ids {
+        if state.get(&id).copied().unwrap_or(0) == 2 {
+            continue;
+        }
+        path.clear();
+        let mut cur = Some(id);
+        let mut base_eff = PrivacyLevel::SafeStatic;
+
+        while let Some(nid) = cur {
+            let st = state.get(&nid).copied().unwrap_or(0);
+            if st == 2 {
+                if let Some(n) = nodes.get(&nid) {
+                    base_eff = n.effective_privacy;
+                }
+                break;
+            }
+            if st == 1 {
+                if let Some(cycle_pos) = path.iter().position(|&x| x == nid) {
+                    let mut cycle_eff = PrivacyLevel::SafeStatic;
+                    for &cid in &path[cycle_pos..] {
+                        if let Some(n) = nodes.get(&cid) {
+                            cycle_eff = PrivacyLevel::inherit(cycle_eff, n.own_privacy);
+                        }
+                    }
+                    for &cid in &path[cycle_pos..] {
+                        if let Some(n) = nodes.get_mut(&cid) {
+                            n.effective_privacy = cycle_eff;
+                        }
+                        state.insert(cid, 2);
+                    }
+                    path.truncate(cycle_pos);
+                    base_eff = cycle_eff;
+                }
+                break;
+            }
+            if let Some(n) = nodes.get(&nid) {
+                state.insert(nid, 1);
+                path.push(nid);
+                steps += 1;
+                cur = n.parent;
+            } else {
+                break;
+            }
+        }
+
+        let mut eff = base_eff;
+        for &nid in path.iter().rev() {
+            if let Some(n) = nodes.get_mut(&nid) {
+                eff = PrivacyLevel::inherit(eff, n.own_privacy);
+                n.effective_privacy = eff;
+            }
+            state.insert(nid, 2);
+        }
+    }
+
+    steps
 }

@@ -9,15 +9,16 @@ use std::thread::{self, JoinHandle};
 
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 use nsh_replay_protocol::{
-    ActivationAction, BaseEventV3, ContainerError, CoverageReport, DEFAULT_ZSTD_LEVEL,
-    EventPayloadV3, EventSource, EventV3, EvidenceLevel, Fnv1a64Writer, GapCode, InputMirrorState,
-    IntegrityReport, IntegrityStatus, MarkCode, MarkNamespace, MirrorNodeV3, ModalMirrorState,
-    MultiSurfaceMirrorReducer, NativeProbeNodeSnapshot, NodeRefId, NodeStyle, PROTOCOL_MAJOR,
-    PROTOCOL_MINOR, PROTOCOL_VERSION, PlaceholderInfo, PointerEventsMode, PointerPhase,
-    PrivacyLevel, PrivacyPolicy, RedactedTextPayload, SegmentChecksum, SpatialPrivacyIndex,
-    SurfaceAction, SurfaceDescriptor, SurfaceKind, SurfaceMirrorState, TargetResolution, TimeKind,
-    TimeRange, TouchPhase, TraceFileV3, ViewKindTag, ViewportState, default_mark_dictionary,
-    default_role_dictionary, default_test_id_dictionary, encode_nshrec_zst, format_checksum,
+    ActivationAction, BaseEventV3, BatchPrivacyNode, ContainerError, CoverageReport,
+    DEFAULT_ZSTD_LEVEL, EventPayloadV3, EventSource, EventV3, EvidenceLevel, Fnv1a64Writer,
+    GapCode, InputMirrorState, IntegrityReport, IntegrityStatus, MarkCode, MarkNamespace,
+    MirrorNodeV3, ModalMirrorState, MultiSurfaceMirrorReducer, NativeProbeNodeSnapshot, NodeRefId,
+    NodeStyle, PROTOCOL_MAJOR, PROTOCOL_MINOR, PROTOCOL_VERSION, PlaceholderInfo,
+    PointerEventsMode, PointerPhase, PrivacyLevel, PrivacyPolicy, RedactedTextPayload,
+    SegmentChecksum, SpatialPrivacyIndex, SurfaceAction, SurfaceDescriptor, SurfaceKind,
+    SurfaceMirrorState, TargetResolution, TimeKind, TimeRange, TouchPhase, TraceFileV3,
+    ViewKindTag, ViewportState, default_mark_dictionary, default_role_dictionary,
+    default_test_id_dictionary, encode_nshrec_zst, format_checksum,
 };
 use thiserror::Error;
 
@@ -236,24 +237,20 @@ impl LiveRegistry {
     fn reindex_for_epoch(&mut self, epoch: u32) {
         self.privacy_index.clear_all();
         self.emitted_redacted_inputs.clear();
-        let sids: Vec<u32> = self.nodes.keys().copied().collect();
-        for sid in sids {
-            if let Some(map) = self.nodes.get_mut(&sid) {
-                type ReindexRow = (u32, Option<u32>, PrivacyLevel, [f32; 4], [f32; 2]);
-                let items: Vec<ReindexRow> = map
-                    .values()
-                    .map(|e| (e.node_id, e.parent, e.own_privacy, e.frame, e.scroll_offset))
-                    .collect();
-                for (nid, parent, own_priv, frame, scroll) in items {
-                    let eff = self
-                        .privacy_index
-                        .upsert_node(sid, epoch, nid, parent, own_priv, frame);
-                    self.privacy_index
-                        .update_scroll_offset(sid, epoch, nid, scroll);
-                    if let Some(entry) = map.get_mut(&nid) {
-                        entry.effective_privacy = eff;
-                    }
-                }
+        for (&sid, map) in &mut self.nodes {
+            self.privacy_index.reindex_surface_epoch(
+                sid,
+                epoch,
+                map.values().map(|e| BatchPrivacyNode {
+                    node_id: e.node_id,
+                    parent: e.parent,
+                    own_privacy: e.own_privacy,
+                    frame: e.frame,
+                    scroll_offset: e.scroll_offset,
+                }),
+            );
+            for (&nid, entry) in map.iter_mut() {
+                entry.effective_privacy = self.privacy_index.effective_privacy(sid, epoch, nid);
             }
         }
     }
@@ -974,7 +971,7 @@ impl SessionRecorderV3 {
             .policy
             .allowlist_test_id(node.raw_test_id.as_deref());
 
-        let (effective_privacy, is_masked_interior, win, space) = {
+        let (effective_privacy, is_masked_interior, event_text, win, space) = {
             let Ok(mut reg) = self.registry.lock() else {
                 return false;
             };
@@ -996,9 +993,14 @@ impl SessionRecorderV3 {
                     display: r.display,
                     masked: r.masked,
                     char_len: r.char_len,
-                    style: node.text_style.clone(),
+                    style: node.text_style,
                 }
             });
+            let event_text = if active && !interior {
+                redacted_text.clone()
+            } else {
+                None
+            };
 
             let entry = LiveNodeEntry {
                 node_id: node.node_id,
@@ -1028,22 +1030,12 @@ impl SessionRecorderV3 {
                 .get(&node.surface_id)
                 .map(|d| (d.window_instance, d.space_id))
                 .unwrap_or((1, 1));
-            (eff, interior, w, s)
+            (eff, interior, event_text, w, s)
         };
 
         if !active || is_masked_interior {
             return false;
         }
-
-        let redacted_text = node.raw_text.as_deref().map(|raw| {
-            let r = self.policy.redact_text(raw, effective_privacy);
-            RedactedTextPayload {
-                display: r.display,
-                masked: r.masked,
-                char_len: r.char_len,
-                style: node.text_style,
-            }
-        });
 
         let mut placeholders = BTreeMap::new();
         if let Some(ph) = &node.placeholder {
@@ -1068,7 +1060,7 @@ impl SessionRecorderV3 {
                 privacy: effective_privacy,
                 frame: node.frame,
                 style: node.style,
-                text: redacted_text,
+                text: event_text,
                 scroll_content: node.scroll_content,
                 modal: node.modal,
                 placeholder: node.placeholder,

@@ -31,7 +31,31 @@
       </div>
     </header>
 
-    <div id="error-banner" class="error-banner" role="alert"></div>
+    <div id="error-banner" class="error-banner" role="alert">
+      <div class="error-banner-body">
+        <div id="error-banner-summary" class="error-banner-summary"></div>
+        <div id="error-banner-hint" class="error-banner-hint">支持格式：.nshrec.zst、.nshrec.json（v3 / Legacy v2）或 .trace（nsh test --trace）。</div>
+        <details id="error-banner-details" class="error-banner-details" hidden>
+          <summary>查看技术详情</summary>
+          <code id="error-banner-raw" class="error-banner-raw"></code>
+        </details>
+      </div>
+      <div class="error-banner-actions">
+        <button id="btn-error-retry" class="btn btn-error-retry" type="button">重试导入</button>
+        <button id="btn-error-dismiss" class="btn btn-ghost btn-error-dismiss" type="button" aria-label="关闭错误提示">关闭</button>
+      </div>
+    </div>
+
+    <div id="manual-copy-panel" class="manual-copy-panel" role="region" aria-label="手动复制脱敏诊断摘要">
+      <div class="manual-copy-header">
+        <span class="manual-copy-title">剪贴板写入受限（常见于 file:// 本地页面），请按 Cmd/Ctrl+C 手动复制以下脱敏诊断摘要：</span>
+        <div class="manual-copy-actions">
+          <button id="btn-manual-copy-select" class="btn btn-ghost" type="button">全选</button>
+          <button id="btn-manual-copy-close" class="btn btn-ghost" type="button" aria-label="关闭手动复制面板">关闭</button>
+        </div>
+      </div>
+      <textarea id="manual-copy-textarea" class="manual-copy-textarea" readonly rows="4" aria-label="脱敏诊断摘要内容"></textarea>
+    </div>
 
     <main class="workspace">
       <section class="stage-pane">
@@ -53,6 +77,18 @@
         <div id="stage-viewport" class="stage-viewport">
           <div id="device-wrap" class="device-frame-wrap"></div>
           <div id="offscreen-callout" class="offscreen-callout" style="display: none;"></div>
+          <div id="stage-drop-overlay" class="stage-drop-overlay" aria-hidden="true">
+            <div class="stage-drop-card">
+              <strong>释放文件以离线导入</strong>
+              <span>支持 .nshrec.zst、.nshrec.json（v3 / v2）或 .trace（纯本地解析，零网络请求）</span>
+            </div>
+          </div>
+          <div id="stage-loading-overlay" class="stage-loading-overlay" role="status" aria-live="polite" aria-busy="false">
+            <div class="stage-loading-card">
+              <span class="stage-loading-spinner" aria-hidden="true"></span>
+              <span id="stage-loading-text" class="stage-loading-text">正在离线解码文件...</span>
+            </div>
+          </div>
         </div>
       </section>
 

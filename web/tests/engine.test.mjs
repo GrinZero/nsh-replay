@@ -640,3 +640,237 @@ test("V3-12: Performance regression — 3,000 sequential register_node events co
     `3,000 register_node validation exceeded linear budget: ${elapsedMs.toFixed(2)}ms`
   );
 });
+
+function referenceActiveMarks(engine, targetIdx) {
+  if (engine.events.length === 0 || targetIdx < 0) return [];
+  const clampedIdx = Math.max(0, Math.min(targetIdx, engine.events.length - 1));
+  const out = [];
+  for (let i = 0; i <= clampedIdx; i += 1) {
+    const e = engine.events[i];
+    if (e.kind === "mark") {
+      const dictEntry = engine.markDict.get(`${e.namespace}:${e.code}`);
+      out.push({
+        idx: i,
+        seq: e.seq,
+        tUs: engine.eventDisplayUs[i],
+        surfaceId: e.surfaceId ?? 1,
+        namespace: e.namespace,
+        code: e.code,
+        request: e.request ?? null,
+        label: dictEntry?.label ?? `${e.namespace}.${e.code}`,
+      });
+    }
+  }
+  return out;
+}
+
+function makeSyntheticMarksTrace({ surfaceIds = [1], markDictionary = [], events = [] }) {
+  const surfaces = {};
+  for (const sid of surfaceIds) {
+    surfaces[sid] = {
+      surfaceId: sid,
+      labelCode: sid === 1 ? "main" : `surface-${sid}`,
+      viewport: { w: 390, h: 844, insets: { safeArea: [0, 0, 0, 0], keyboard: [0, 0, 0, 0] }, scaleFactor: 1 },
+    };
+  }
+  return {
+    major: 3,
+    surfaces,
+    markDictionary,
+    events,
+    integrity: {
+      eventCount: events.length,
+      segmentChecksums: [],
+    },
+  };
+}
+
+test("V3-15: Pre-indexed activeMarks binary search matches linear scan across edge cases and multi-surface traces", () => {
+  // 1. Empty trace
+  const emptyEngine = new ReplayEngine(makeSyntheticMarksTrace({ surfaceIds: [1], events: [] }));
+  assert.deepEqual(emptyEngine.stateAtIndex(-1, 1).activeMarks, []);
+  assert.deepEqual(emptyEngine.stateAtIndex(0, 1).activeMarks, []);
+
+  // 2. Trace without any mark events
+  const noMarkEngine = new ReplayEngine(
+    makeSyntheticMarksTrace({
+      surfaceIds: [1],
+      events: [
+        { seq: 1, surfaceId: 1, tUs: 100, kind: "register_node", nodeId: 1, role: "Root" },
+        { seq: 2, surfaceId: 1, tUs: 200, kind: "update_node", nodeId: 1 },
+      ],
+    })
+  );
+  assert.deepEqual(noMarkEngine.stateAtIndex(0, 1).activeMarks, []);
+  assert.deepEqual(noMarkEngine.stateAtIndex(1, 1).activeMarks, []);
+
+  // 3. Multi-surface synthetic trace with markDict hits, fallbacks, omitted surfaceId/request
+  const syntheticEngine = new ReplayEngine(
+    makeSyntheticMarksTrace({
+      surfaceIds: [1, 2],
+      markDictionary: [
+        { namespace: "ux", code: "bookmark", label: "Custom Bookmark Label" },
+        { namespace: "net", code: "req_start", label: "Request Started" },
+      ],
+      events: [
+        { seq: 1, surfaceId: 1, tUs: 1000, kind: "register_node", nodeId: 1, role: "Root" },
+        { seq: 2, surfaceId: 1, tUs: 2000, kind: "mark", namespace: "ux", code: "bookmark", request: "req-1" },
+        { seq: 3, surfaceId: 2, tUs: 3000, kind: "register_node", nodeId: 1, role: "Root" },
+        { seq: 4, tUs: 4000, kind: "mark", namespace: "app", code: "unlisted_step" },
+        { seq: 5, surfaceId: 1, tUs: 5000, kind: "update_node", nodeId: 1 },
+        { seq: 6, surfaceId: 2, tUs: 6000, kind: "mark", namespace: "net", code: "req_start", request: "req-2" },
+        { seq: 7, surfaceId: 2, tUs: 7000, kind: "update_node", nodeId: 1 },
+      ],
+    })
+  );
+
+  const probeIndices = [-5, -1, 0, 1, 2, 3, 4, 5, 6, 7, 100];
+  for (const sid of [1, 2]) {
+    for (const targetIdx of probeIndices) {
+      const snap = syntheticEngine.stateAtIndex(targetIdx, sid);
+      assert.deepEqual(
+        snap.activeMarks,
+        referenceActiveMarks(syntheticEngine, targetIdx),
+        `activeMarks mismatch at targetIdx=${targetIdx}, surfaceId=${sid}`
+      );
+    }
+  }
+
+  // Verify specific field semantics
+  assert.deepEqual(syntheticEngine.stateAtIndex(0, 1).activeMarks, []);
+  const atLast = syntheticEngine.stateAtIndex(6, 1).activeMarks;
+  assert.equal(atLast.length, 3);
+  assert.equal(atLast[0].label, "Custom Bookmark Label");
+  assert.equal(atLast[0].request, "req-1");
+  assert.equal(atLast[1].surfaceId, 1);
+  assert.equal(atLast[1].request, null);
+  assert.equal(atLast[1].label, "app.unlisted_step");
+  assert.equal(atLast[2].surfaceId, 2);
+  assert.equal(atLast[2].label, "Request Started");
+
+  // Verify immutability of frozen entries and array shallow copy isolation
+  for (const mark of atLast) {
+    assert.equal(Object.isFrozen(mark), true, "Pre-indexed mark entries must be frozen");
+  }
+  const snapA = syntheticEngine.stateAtIndex(6, 1);
+  const snapB = syntheticEngine.stateAtIndex(6, 1);
+  assert.notEqual(snapA.activeMarks, snapB.activeMarks);
+  snapA.activeMarks.pop();
+  assert.equal(snapB.activeMarks.length, 3);
+  assert.equal(syntheticEngine.stateAtIndex(6, 1).activeMarks.length, 3);
+
+  // 4. Real demo trace verification across all mark boundaries
+  const { trace, byteLength } = loadDemoTrace();
+  const demoEngine = new ReplayEngine(trace, byteLength);
+  const demoProbes = new Set([-1, 0, demoEngine.defaultStartIndex(), demoEngine.events.length - 1, demoEngine.events.length + 5]);
+  for (const m of demoEngine.marks) {
+    demoProbes.add(m.idx - 1);
+    demoProbes.add(m.idx);
+    demoProbes.add(m.idx + 1);
+  }
+  for (const idx of demoProbes) {
+    const snap = demoEngine.stateAtIndex(idx, 1);
+    assert.deepEqual(
+      snap.activeMarks,
+      referenceActiveMarks(demoEngine, idx),
+      `demo trace activeMarks mismatch at idx=${idx}`
+    );
+  }
+});
+
+test("V3-16: stateAtIndex activeMarks lookup scales sub-linearly on large traces", () => {
+  const totalEvents = 80_000;
+  const keyframeInterval = 200;
+  const markInterval = 1_000;
+  const events = new Array(totalEvents);
+
+  for (let i = 0; i < totalEvents; i += 1) {
+    if (i % keyframeInterval === 0) {
+      events[i] = {
+        seq: i + 1,
+        surfaceId: 1,
+        epoch: 1,
+        tUs: i * 100,
+        kind: "keyframe",
+        state: {
+          surfaceId: 1,
+          root: 1,
+          epoch: 1,
+          viewport: { w: 390, h: 844, insets: { safeArea: [0, 0, 0, 0], keyboard: [0, 0, 0, 0] }, scaleFactor: 1 },
+          treeOrder: [1],
+          nodes: { 1: { id: 1, role: "Root", frame: [0, 0, 390, 844] } },
+        },
+      };
+    } else if (i % markInterval === 500) {
+      events[i] = {
+        seq: i + 1,
+        surfaceId: 1,
+        epoch: 1,
+        tUs: i * 100,
+        kind: "mark",
+        namespace: "perf",
+        code: "checkpoint",
+        request: `req-${i}`,
+      };
+    } else {
+      events[i] = {
+        seq: i + 1,
+        surfaceId: 1,
+        epoch: 1,
+        tUs: i * 100,
+        kind: "update_node",
+        nodeId: 1,
+      };
+    }
+  }
+
+  const engine = new ReplayEngine(
+    makeSyntheticMarksTrace({
+      surfaceIds: [1],
+      markDictionary: [{ namespace: "perf", code: "checkpoint", label: "Perf Checkpoint" }],
+      events,
+    })
+  );
+
+  // Both probes sit 5 events past their nearest keyframe.
+  const nearStartIdx = keyframeInterval + 5;
+  const nearEndIdx = totalEvents - keyframeInterval + 5;
+
+  const startSnap = engine.stateAtIndex(nearStartIdx, 1);
+  const endSnap = engine.stateAtIndex(nearEndIdx, 1);
+  assert.equal(startSnap.activeMarks.length, 0);
+  assert.equal(endSnap.activeMarks.length, totalEvents / markInterval);
+
+  // Warmup JIT
+  for (let i = 0; i < 30; i += 1) {
+    engine.stateAtIndex(nearStartIdx, 1);
+    engine.stateAtIndex(nearEndIdx, 1);
+  }
+
+  const iters = 300;
+  const tStart0 = performance.now();
+  for (let i = 0; i < iters; i += 1) {
+    engine.stateAtIndex(nearStartIdx, 1);
+  }
+  const startUsPerCall = ((performance.now() - tStart0) * 1000) / iters;
+
+  const tEnd0 = performance.now();
+  for (let i = 0; i < iters; i += 1) {
+    engine.stateAtIndex(nearEndIdx, 1);
+  }
+  const endUsPerCall = ((performance.now() - tEnd0) * 1000) / iters;
+  const ratio = endUsPerCall / Math.max(startUsPerCall, 1);
+
+  console.log(
+    `[V3 Large Trace Seek] N=${totalEvents} | start=${startUsPerCall.toFixed(2)}us end=${endUsPerCall.toFixed(2)}us ratio=${ratio.toFixed(2)}x`
+  );
+
+  assert.ok(
+    endUsPerCall < 500,
+    `Expected near-end stateAtIndex < 500us on ${totalEvents} events, got ${endUsPerCall.toFixed(2)}us`
+  );
+  assert.ok(
+    ratio < 20,
+    `Expected near-end/near-start ratio < 20x (no O(N) scan), got ${ratio.toFixed(2)}x (${endUsPerCall.toFixed(2)}us vs ${startUsPerCall.toFixed(2)}us)`
+  );
+});
